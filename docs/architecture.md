@@ -79,7 +79,9 @@ sequenceDiagram
 | Module | Responsibility | Read it when you want to... |
 |---|---|---|
 | `models.py` | Data classes: `Pipeline`, `Gate`, `Job`, `PolicyRule`, `RunResult`, `GateResult`, `JobResult`, `JobError` | understand any data that flows around |
-| `config.py` | Load `.gatewright/pipeline.yml` + `.gatewright/jobs/*.yml`, schema + semantic validation, friendly errors | add a config option |
+| `config.py` | Load a pipeline file and its job files, schema + semantic validation, friendly errors | add a config option |
+| `pipeline_files.py` | Which files a pipeline is made of: `-f`, named pipelines, `include:` | change where pipelines are found |
+| `yaml_loader.py` | Safe YAML: size, aliases, loops, double keys, line numbers | change how config files are read |
 | `schema_check.py` | Tiny JSON-Schema validator (no compiled dependencies) | support a new schema keyword |
 | `graph.py` | Topological sort, cycle detection, parallel waves | change dependency logic |
 | `engine.py` | Orchestration of a run; gates, `requires`, cache/reuse, finalize | change what a run does |
@@ -117,6 +119,7 @@ your-project/
   .gatewright/
     pipeline.yml          gates, profile, limits, policy          (commit this)
     jobs/*.yml            job definitions                          (commit this)
+    pipelines/<name>.yml  more pipelines (`-f <name>`)             (commit this)
     baseline.yml          accepted findings                        (commit this)
     secrets.env           local secrets                            (never commit)
     cache/<job>.json      cached passing results                   (ignored)

@@ -6,6 +6,87 @@ config or behaviour).
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-22
+
+The second step of the 0.7 plan: your own pipeline files, and a bug hunt through the engine, the cache and deployments.
+
+### Added
+- The first version on PyPI: `pipx install "gatewright-pipeline[tools]"`.
+- **Your own pipeline files:** `-f`/`--file` for `run`, `plan`, `validate` and `tui`, with a name from
+  `.gatewright/pipelines/<name>.yml` or a path; the environment variable `GATEWRIGHT_PIPELINE` sets a default. A run remembers
+  its file (report, manifest, history), and `rerun-failed` uses the same one. A file outside the project works, with a warning.
+- **`include:`** adds job files to a pipeline. It can't reach outside the project or the file's own folder.
+- Config errors name the **line**.
+- Property-based tests (hypothesis): random text and random pipelines never end in a traceback. The test suite can run on
+  several processes (pytest-xdist).
+
+### Security
+- **Part of a gate counted as the whole gate.** `gatewright run -j lint` made the gate count as passed, for `requires` and
+  for `promote`. Now all jobs of the gate must have run.
+- **`requires` ignored a failure in the same run:** if an advisory gate failed, a gate that requires it ran anyway.
+- **`rerun-failed` on a new commit** recorded the reused results as passed for that commit. They no longer count for
+  `requires` and `promote`.
+- **An automatic rollback skipped the checksum and signature checks** that a rollback by hand makes.
+- Results of untrusted commits went into the same cache as those of your own commits. They now have their own.
+
+### Fixed
+- **The files of cached and reused jobs were missing in the artifact** (`outputs:` and `$GATEWRIGHT_OUT`), though the manifest
+  listed them, so `promote` could deploy a run without the application. They are now copied and checked; if they are
+  gone or changed, the job runs again.
+- `rerun-failed` reused the result of a job whose definition was changed since.
+- A deployment was recorded as `rolled_back` before the rollback ran, also when it then failed.
+- `gatewright diff` and the reports called findings "fixed" when their job hadn't run or they were only accepted in the baseline.
+- An empty run id (`promote "$RUN"` with an unset variable) or `%` meant the newest run.
+- Tracebacks on very deeply nested YAML, impossible dates, and a broken pipeline in a local build. Jobs named `.` or `..`,
+  variable names that are numbers, `/` in an environment's name, square brackets in some error messages.
+- When `git status` took too long, the run claimed that there were no uncommitted changes.
+- `.nan` as a limit switched that limit off.
+
+### Changed
+- A key written twice in a config file is an error; before, the last one won silently.
+- Job ids that differ only in upper and lower case are refused: they share a log file on Windows and macOS.
+- Gates with `requires` can now be blocked in runs with `-j` or `-c`, because the required gate is incomplete there.
+
+## [0.7.3] - 2026-12-07
+
+The first step of the 0.7 plan (more tests, more customisation): your own categories, type checking, and a review of
+what a repository, a pull request or a tool's output can reach.
+
+### Added
+- **Your own categories:** `categories:` in `pipeline.yml` (id, title, description, colour) replaces the fixed `dev`,
+  `sec` and `ops`, e.g. a pipeline with only user acceptance tests. `-c` and the TUI's checkboxes use the pipeline's
+  list. Without `categories:` nothing changes. A job without `category:` gets the first category.
+- Type checking: `python -m mypy` (settings in `pyproject.toml`) reports no issues, and runs in Gatewright's own
+  pipeline (job `types`), in CI and in the pull request checklist.
+- CI runs **Gatewright on itself** (`gatewright run`) on Linux: lint, types, SAST, dependency audit, and the tests with
+  100% coverage.
+
+### Security
+- **Code snippets could come from files outside the project.** A tool's report (JUnit, SARIF, a traceback) that named
+  `../../.ssh/id_rsa`, an absolute path or a symlink out of the project got lines of that file into the reports and the
+  artifact, also when the job ran in a container that couldn't read it (`vcs.untrusted: containers`). Snippets are
+  now read only from regular files inside the project, and only as far as the lines shown.
+- **Pull request titles and branch names could act on your terminal.** `gatewright queue` and the TUI's Queue tab
+  showed them as Rich markup and with their escape sequences, so anyone who can open a pull request could write to
+  your clipboard (OSC 52) or rename the window. Text from the git host is now cleaned when it arrives and shown as
+  plain text; rows queued by older versions are cleaned when shown.
+
+### Changed
+- **Python 3.11 or newer** is required (3.10 reached its end of life in October 2026). The installers look for
+  3.11 to 3.15; on Ubuntu 22.04 `install.sh` installs the `python3.11` package.
+- `gatewright run -c` with a category the pipeline doesn't have stops with the list of categories, like `-g` does.
+- `gatewright validate`: an unknown category says which categories exist and where to add one.
+
+## [0.7.2] - 2026-11-23
+
+### Added
+- Ready for PyPI (Trusted Publishing, no token). The first version published there is 0.7.4.
+- Tested on Python 3.14 and 3.15 (CI on Linux). PyPI lists the supported Python versions.
+
+### Deprecated
+- Python 3.10 reached its end of life in October 2026. Gatewright 0.7.2 is the last version that supports it; 0.7.3 needs
+  Python 3.11 or newer.
+
 ### License
 - PolyForm Noncommercial License 1.0.0: free for noncommercial use, companies need permission (COMMERCIAL.md).
 

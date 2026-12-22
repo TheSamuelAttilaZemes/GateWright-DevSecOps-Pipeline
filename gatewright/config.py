@@ -3,6 +3,7 @@
 
 Layout inside a project:
     .gatewright/pipeline.yml     gates, profile, limits, policy
+    .gatewright/pipelines/*.yml  more pipelines, chosen with -f (see pipeline_files.py)
     .gatewright/jobs/*.yml       job definitions (one job, or a `jobs:` list per file)
     .gatewright/baseline.yml     accepted findings (optional)
     .gatewright/secrets.env      local secrets, never committed (optional)
@@ -11,28 +12,28 @@ Layout inside a project:
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+from .models import DEFAULT_CATEGORIES, Category, CoverageRule, Gate, Job, Pipeline, PolicyRule, parse_mem, plain
+from .pipeline_files import GATEWRIGHT_DIR, default_file, included, inside, is_project, label, named
 from .schema_check import iter_errors
-
-from .models import CoverageRule, Gate, Job, Pipeline, PolicyRule, parse_mem, plain
-
-GATEWRIGHT_DIR = ".gatewright"
+from .yaml_loader import MAX_TEXT, line_of, load_yaml_nodes, load_yaml_text  # noqa: F401 - load_yaml_text: for others
 
 MEM_PATTERN = r"^\s*\d+(\.\d+)?\s*(K|KB|M|MB|G|GB)?\s*$"
+ID_PATTERN = r"^(?!\.\.?\Z)[A-Za-z0-9_.-]+\Z"   # ids name files and folders: never `.` or `..`, no line end
 
 JOB_SCHEMA = {
     "type": "object",
     "required": ["id", "gate", "run"],
     "additionalProperties": False,
     "properties": {
-        "id": {"type": "string", "pattern": r"^[A-Za-z0-9_.-]+$"},
+        "id": {"type": "string", "pattern": ID_PATTERN},
         "name": {"type": "string"},
         "gate": {"type": "string"},
-        "category": {"enum": ["dev", "sec", "ops"]},
+        "category": {"type": "string", "pattern": ID_PATTERN},
         "run": {"type": "string", "minLength": 1},
         "needs": {"type": "array", "items": {"type": "string"}},
         "parser": {
@@ -215,12 +216,24 @@ PIPELINE_SCHEMA = {
                 "max_parallel": {"type": "integer", "minimum": 1},
             },
         },
+        "categories": {
+            "type": "array", "minItems": 1,
+            "items": {
+                "type": "object", "required": ["id"], "additionalProperties": False,
+                "properties": {
+                    "id": {"type": "string", "pattern": ID_PATTERN},
+                    "title": {"type": "string"},
+                    "description": {"type": "string"},
+                    "colour": {"type": "string"},
+                },
+            },
+        },
         "gates": {
             "type": "array", "minItems": 1,
             "items": {
                 "type": "object", "required": ["id"], "additionalProperties": False,
                 "properties": {
-                    "id": {"type": "string", "pattern": r"^[A-Za-z0-9_.-]+$"},
+                    "id": {"type": "string", "pattern": ID_PATTERN},
                     "mode": {"enum": ["enforced", "advisory"]},
                     "enabled": {"type": "boolean"},
                     "description": {"type": "string"},
@@ -252,6 +265,7 @@ PIPELINE_SCHEMA = {
         "signing": SIGNING_SCHEMA,
         "environments": {"type": "object", "additionalProperties": ENVIRONMENT_SCHEMA},
         "jobs": {"type": "array", "items": JOB_SCHEMA},
+        "include": _STR_LIST,
     },
 }
 
@@ -267,6 +281,12 @@ class ConfigError(Exception):
 @dataclass
 class _Ctx:
     problems: list[str] = field(default_factory=list)
+    lines: dict[str, int] = field(default_factory=dict)     # where a job comes from -> its line
+
+    def job(self, source: str, msg: str) -> None:
+        """A problem of one job, with the line the job starts on."""
+        line = self.lines.get(source)
+        self.add(f"{source}: {msg}" + (f" (line {line})" if line else ""))
 
     def add(self, msg: str) -> None:
         self.problems.append(msg)
@@ -279,7 +299,7 @@ def _path_str(path) -> str:
     return out or "(top level)"
 
 
-def _validate(data, schema, source: str, ctx: _Ctx) -> None:
+def _validate(data, schema, source: str, ctx: _Ctx, node=None, base=()) -> None:
     for err in sorted(iter_errors(data, schema), key=lambda e: [str(p) for p in e.absolute_path]):
         where = _path_str(err.absolute_path)
         msg = err.message
@@ -289,33 +309,21 @@ def _validate(data, schema, source: str, ctx: _Ctx) -> None:
             msg = f"must be one of {err.validator_value}, got {err.instance!r}"
         elif err.validator == "required":
             msg = f"missing required key: {msg.split(' ')[0]}"
-        ctx.add(f"{source}: {where}: {msg}")
-
-
-class YAMLLoader(yaml.SafeLoader):
-    """Safe YAML loader with YAML 1.2 booleans: only true/false are booleans.
-
-    YAML 1.1 (PyYAML's default) also turns on/off/yes/no into booleans, so a key
-    written `on:` (as in `notify: on: [...]`) would silently become `True:`."""
-
-
-YAMLLoader.yaml_implicit_resolvers = {
-    k: [(tag, rx) for tag, rx in v if tag != "tag:yaml.org,2002:bool"]
-    for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()
-}
-for _first in "tTfF":
-    YAMLLoader.yaml_implicit_resolvers.setdefault(_first, []).insert(
-        0, ("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")))
-
-
-def load_yaml_text(text: str):
-    """Parse YAML the way all Gatewright config files are parsed."""
-    return yaml.load(text, Loader=YAMLLoader)  # nosec B506 - YAMLLoader is a SafeLoader subclass
+        line = line_of(node, [*base, *err.absolute_path, *err.extra[:1]])
+        ctx.add(f"{source}: {where}: {msg}" + (f" (line {line})" if line else ""))
 
 
 def _load_yaml(path: Path, ctx: _Ctx):
+    """(data, nodes) of a config file; (None, None) after reporting why it can't be read."""
     try:
-        return load_yaml_text(path.read_text(encoding="utf-8")) or {}
+        if path.exists() and not path.is_file():       # a folder, a pipe or a device would never end
+            ctx.add(f"{path}: is not a regular file")
+            return None, None
+        if path.stat().st_size > 4 * MAX_TEXT:         # before reading it; the exact limit is in characters
+            ctx.add(f"{path}: is larger than {MAX_TEXT // 1024} KB")
+            return None, None
+        data, node = load_yaml_nodes(path.read_text(encoding="utf-8"))
+        return ({} if data is None else data), node
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         where = f" line {mark.line + 1}, column {mark.column + 1}" if mark else ""
@@ -324,24 +332,24 @@ def _load_yaml(path: Path, ctx: _Ctx):
         ctx.add(f"{path}: is not UTF-8 text; save it as UTF-8")
     except OSError as e:
         ctx.add(f"{path}: cannot read file: {e}")
-    return None
+    return None, None
 
 
-def _job_from_dict(d: dict, source: str, default_shell: str = "auto") -> Job:
+def _job_from_dict(d: dict, source: str, default_shell: str = "auto", default_category: str = "dev") -> Job:
     res = d.get("resources", {}) or {}
     parser = d.get("parser", "generic")
     if isinstance(parser, str):
         parser = {"type": parser}
     return Job(
         id=d["id"], gate=d["gate"], run=d["run"], name=plain(d.get("name", "")),
-        category=d.get("category", "dev"), needs=list(d.get("needs", [])), parser=parser,
+        category=d.get("category", default_category), needs=list(d.get("needs", [])), parser=parser,
         cpu=float(res.get("cpu", 1)), mem=parse_mem(res.get("mem", "256MB")),
         timeout=int(d.get("timeout", 600)), retries=int(d.get("retries", 0)),
         optional=bool(d.get("optional", False)), fail_on=d.get("fail_on", "low"),
         image=d.get("image"), network=bool(d.get("network", True)),
         container_user=d.get("container_user", "host"), tool=d.get("tool"),
         inputs=list(d.get("inputs", [])), outputs=list(d.get("outputs", [])),
-        secrets=list(d.get("secrets", [])), env={k: str(v) for k, v in (d.get("env") or {}).items()},
+        secrets=list(d.get("secrets", [])), env={str(k): str(v) for k, v in (d.get("env") or {}).items()},
         cache=bool(d.get("cache", True)), shell=d.get("shell", default_shell), source=source,
         when_exists=list(d.get("when_exists", [])),  # nosec B604 - `shell` is a config string, not subprocess
     )
@@ -357,57 +365,110 @@ def coverage_rule(v) -> CoverageRule | None:
 
 
 def find_root(start: str | os.PathLike = ".") -> Path:
-    """The nearest directory (this one or a parent) that contains .gatewright/pipeline.yml."""
+    """The nearest directory (this one or a parent) with a pipeline in .gatewright/."""
     p = Path(start).resolve()
     for cand in [p, *p.parents]:
-        if (cand / GATEWRIGHT_DIR / "pipeline.yml").exists():
+        if is_project(cand):
             return cand
     return p
 
 
-def load_pipeline(root: str | os.PathLike = ".") -> Pipeline:
-    """Load and validate a project's pipeline. Raises ConfigError with a list of
-    human-readable problems (file, location, what is wrong) - all at once, not
-    just the first.
+def _read_jobs(data, node, rel: str, ctx: _Ctx) -> list[tuple[dict, str]]:
+    """The jobs of a job file (one job, or a `jobs:` list), checked, each with the place it comes from."""
+    listed = isinstance(data, dict) and "jobs" in data
+    items = data["jobs"] if listed else [data]
+    if not isinstance(items, list):
+        ctx.add(f"{rel}: `jobs` must be a list")
+        return []
+    out = []
+    for i, item in enumerate(items):
+        src = rel if len(items) == 1 else f"{rel}:jobs[{i}]"
+        if not isinstance(item, dict):
+            ctx.add(f"{src}: a job must be a mapping")
+            continue
+        base = ["jobs", i] if listed else []
+        ctx.lines[src] = line_of(node, base)
+        _validate(item, JOB_SCHEMA, src, ctx, node, base)
+        out.append((item, src))
+    return out
+
+
+def job_files(root: Path, pfile: Path, pdata: dict) -> tuple[list[Path], list[str]]:
+    """The files whose jobs belong to the pipeline file `pfile` (with the content `pdata`), and the problems."""
+    files: dict[Path, Path] = {}
+    if pfile.resolve() == default_file(root).resolve():
+        jdir = root / GATEWRIGHT_DIR / "jobs"
+        files = {f.resolve(): f for f in sorted([*jdir.glob("*.yml"), *jdir.glob("*.yaml")])}
+    include = pdata.get("include") or []
+    if not isinstance(include, list) or not all(isinstance(i, str) for i in include):
+        return list(files.values()), []       # reported by the schema check
+    more, problems = included(root, pfile, include)
+    for f in more:
+        files.setdefault(f, f)
+    return list(files.values()), problems
+
+
+def read_pipeline(pfile: Path):
+    """The content of a pipeline file, not checked yet. Raises ConfigError if it can't be read."""
+    ctx = _Ctx()
+    data, _ = _load_yaml(pfile, ctx)
+    if ctx.problems:
+        raise ConfigError(ctx.problems)
+    return data
+
+
+def _shown(path: Path, root: Path) -> str:
+    return str(path.relative_to(root)) if inside(path, root) else str(path)
+
+
+def load_pipeline(root: str | os.PathLike = ".", file: str | os.PathLike | None = None) -> Pipeline:
+    """Load and validate a project's pipeline: .gatewright/pipeline.yml, or `file` (a full path, or one from the
+    project's folder). Raises ConfigError with a list of human-readable problems (file, location, what is wrong) -
+    all at once, not just the first.
     """
     root = find_root(root)
-    fdir = root / GATEWRIGHT_DIR
     ctx = _Ctx()
-    pfile = fdir / "pipeline.yml"
+    pfile = root / file if file else default_file(root)
     if not pfile.exists():
-        raise ConfigError([f"No pipeline found: {pfile} does not exist. Run `gatewright init` to create one."])
+        others = ", ".join(named(root))
+        raise ConfigError([f"No pipeline found: {pfile} does not exist. " +
+                           (f"This project has: {others} (use -f NAME)." if others and not file else
+                            "Run `gatewright init` to create one." if not file else "Was it moved or deleted?")])
+    if file:
+        pfile = pfile.resolve()
+        if not is_project(root):
+            raise ConfigError([f"No Gatewright project here ({root}), so there is no place for the results. Run "
+                               "`gatewright init` first, or name the project with -C."])
+    origin = label(root, pfile)
+    rel = _shown(pfile, root)
 
-    pdata = _load_yaml(pfile, ctx)
-    if pdata is None:
+    pdata, node = _load_yaml(pfile, ctx)
+    if ctx.problems:
         raise ConfigError(ctx.problems)
     if not isinstance(pdata, dict):
-        raise ConfigError([f"{pfile.relative_to(root)}: must be a mapping with `gates:` (and optionally `policy:`, "
+        raise ConfigError([f"{rel}: must be a mapping with `gates:` (and optionally `policy:`, "
                            f"`vcs:` ...), not a {type(pdata).__name__}"])
-    _validate(pdata, PIPELINE_SCHEMA, str(pfile.relative_to(root)), ctx)
-    _check_coverage(pdata, str(pfile.relative_to(root)), ctx)
+    _validate(pdata, PIPELINE_SCHEMA, rel, ctx, node)
+    _check_coverage(pdata, rel, ctx)
 
     raw_jobs: list[tuple[dict, str]] = []
-    for i, j in enumerate(pdata.get("jobs", []) or []):
-        raw_jobs.append((j, f"{pfile.relative_to(root)}:jobs[{i}]"))
+    inline = pdata.get("jobs")
+    for i, j in enumerate(inline if isinstance(inline, list) else []):
+        raw_jobs.append((j, f"{rel}:jobs[{i}]"))
+        ctx.lines[f"{rel}:jobs[{i}]"] = line_of(node, ["jobs", i])
 
-    jdir = fdir / "jobs"
-    if jdir.is_dir():
-        for jf in sorted([*jdir.glob("*.yml"), *jdir.glob("*.yaml")]):
-            rel = str(jf.relative_to(root))
-            data = _load_yaml(jf, ctx)
-            if data is None or data == {}:   # unreadable (already reported) or empty file
-                continue
-            items = data.get("jobs") if isinstance(data, dict) and "jobs" in data else [data]
-            if not isinstance(items, list):
-                ctx.add(f"{rel}: `jobs` must be a list")
-                continue
-            for i, item in enumerate(items):
-                src = rel if len(items) == 1 else f"{rel}:jobs[{i}]"
-                if not isinstance(item, dict):
-                    ctx.add(f"{src}: a job must be a mapping")
-                    continue
-                _validate(item, JOB_SCHEMA, src, ctx)
-                raw_jobs.append((item, src))
+    files, problems = job_files(root, pfile, pdata)
+    for problem in problems:
+        ctx.add(f"{rel}: {problem}")
+    for jf in files:
+        jrel = _shown(jf, root)
+        data, jnode = _load_yaml(jf, ctx)
+        if data is None or data == {}:   # unreadable (already reported) or empty file
+            continue
+        if isinstance(data, dict) and "gates" in data:
+            ctx.add(f"{jrel}: is a pipeline (it has `gates:`), not a job file; include the files with its jobs")
+            continue
+        raw_jobs += _read_jobs(data, jnode, jrel, ctx)
 
     if ctx.problems:
         raise ConfigError(ctx.problems)
@@ -416,78 +477,124 @@ def load_pipeline(root: str | os.PathLike = ".") -> Pipeline:
                   description=plain(g.get("description", "")), requires=list(g.get("requires", [])),
                   coverage=coverage_rule(g.get("coverage")))
              for g in pdata["gates"]]
-    jobs = [_job_from_dict(d, s, pdata.get("shell", "auto")) for d, s in raw_jobs]
+    categories = [Category(id=c["id"], title=plain(c.get("title", "")), description=plain(c.get("description", "")),
+                           colour=c.get("colour", "")) for c in pdata.get("categories") or []] \
+        or list(DEFAULT_CATEGORIES)
+    jobs = [_job_from_dict(d, s, pdata.get("shell", "auto"), categories[0].id) for d, s in raw_jobs]
     policy = [PolicyRule(id=p["id"], metric=p["metric"], op=p["op"], value=float(p["value"]),
                          description=p.get("description", ""), gates=list(p.get("gates", [])),
                          severity=p.get("severity", "high"))
               for p in pdata.get("policy", []) or []]
 
-    pipe = Pipeline(name=plain(pdata.get("name", root.name)), root=str(root), gates=gates, jobs=jobs,
+    pipe = Pipeline(name=plain(pdata.get("name", pfile.stem if origin else root.name)), root=str(root), gates=gates, jobs=jobs,
                     profile=pdata.get("profile", "auto"), shell=pdata.get("shell", "auto"), limits=pdata.get("limits", {}) or {},  # nosec B604 - `shell` is a config string, not subprocess
                     policy=policy, notify=pdata.get("notify", {}) or {},
                     vcs=pdata.get("vcs") or {}, signing=pdata.get("signing") or {},
                     environments=pdata.get("environments") or {}, coverage=coverage_rule(pdata.get("coverage")),
-                    keep_runs=pdata.get("keep_runs") or 0)
+                    keep_runs=pdata.get("keep_runs") or 0, categories=categories, file=origin,
+                    warnings=_file_warnings(origin, pfile, root, pdata))
     _semantic_checks(pipe, ctx)
     if ctx.problems:
         raise ConfigError(ctx.problems)
     return pipe
 
 
+def _file_warnings(origin: str, pfile: Path, root: Path, pdata: dict) -> list[str]:
+    """What the user should know about a pipeline file chosen with -f."""
+    out = []
+    if origin and not inside(pfile, root.resolve()):
+        out.append(f"the pipeline file {plain(str(pfile))} is outside the project: its commands run here with your rights, "
+                   "and it is not part of the commit that is tested")
+    unused = [k for k in ("vcs", "environments") if origin and pdata.get(k)]
+    if unused:
+        out.append(f"{', '.join(f'`{k}:`' for k in unused)} has no effect in {plain(origin)}: `gatewright watch` and "
+                   "`gatewright promote` use the project's pipeline.yml")
+    return out
+
+
+def _is_colour(text: str) -> bool:
+    from rich.color import Color, ColorParseError
+    try:
+        Color.parse(text)
+    except ColorParseError:
+        return False
+    return True
+
+
 def _semantic_checks(p: Pipeline, ctx: _Ctx) -> None:
     from .graph import CycleError, toposort
 
+    pf = p.file or "pipeline.yml"
     gate_ids = [g.id for g in p.gates]
     gate_order = {g: i for i, g in enumerate(gate_ids)}
     if len(set(gate_ids)) != len(gate_ids):
-        ctx.add("pipeline.yml: duplicate gate ids")
+        ctx.add(f"{pf}: duplicate gate ids")
     for g in p.gates:
         for r in g.requires:
             if r not in gate_order:
-                ctx.add(f"pipeline.yml: gate '{g.id}' requires unknown gate '{r}'")
+                ctx.add(f"{pf}: gate '{g.id}' requires unknown gate '{r}'")
             elif gate_order[r] >= gate_order[g.id]:
-                ctx.add(f"pipeline.yml: gate '{g.id}' can only require gates listed before it ('{r}' is not)")
+                ctx.add(f"{pf}: gate '{g.id}' can only require gates listed before it ('{r}' is not)")
+
+    cat_ids = [c.id for c in p.categories]
+    if len(set(cat_ids)) != len(cat_ids):
+        dupes = sorted({c for c in cat_ids if cat_ids.count(c) > 1})
+        ctx.add(f"{pf}: duplicate category id(s): {', '.join(dupes)}")
+    for c in p.categories:
+        if c.colour and not _is_colour(c.colour):
+            ctx.add(f"{pf}: category '{c.id}': colour '{c.colour}' is not a colour; use a name such as "
+                    "green or bright_blue, or #rrggbb")
 
     seen: dict[str, str] = {}
+    lower: dict[str, str] = {}
     for j in p.jobs:
+        if j.category not in cat_ids:
+            ctx.job(j.source, f"job '{j.id}' uses unknown category '{j.category}'. "
+                    f"Known categories: {', '.join(cat_ids)} (add it to `categories:` in {pf})")
         if j.id in seen:
-            ctx.add(f"{j.source}: duplicate job id '{j.id}' (also defined in {seen[j.id]})")
+            ctx.job(j.source, f"duplicate job id '{j.id}' (also defined in {seen[j.id]})")
+        elif j.id.lower() in lower:      # logs/<id>.log is one file on Windows and macOS
+            ctx.job(j.source, f"job ids '{lower[j.id.lower()]}' and '{j.id}' differ only in upper and lower case")
         seen[j.id] = j.source
+        lower.setdefault(j.id.lower(), j.id)
+        bad = [k for k in j.env if not k or "=" in k or "\0" in k]
+        if bad:
+            ctx.job(j.source, f"job '{j.id}': {bad[0]!r} can't be the name of an environment variable")
         if j.gate not in gate_order:
-            ctx.add(f"{j.source}: job '{j.id}' uses unknown gate '{j.gate}'. Known gates: {', '.join(gate_ids)}")
+            ctx.job(j.source, f"job '{j.id}' uses unknown gate '{j.gate}'. Known gates: {', '.join(gate_ids)}")
     by_id = {j.id: j for j in p.jobs}
     for j in p.jobs:
         for n in j.needs:
             if n not in by_id:
-                ctx.add(f"{j.source}: job '{j.id}' needs unknown job '{n}'")
+                ctx.job(j.source, f"job '{j.id}' needs unknown job '{n}'")
             elif j.gate in gate_order and by_id[n].gate in gate_order and \
                     gate_order[by_id[n].gate] > gate_order[j.gate]:
-                ctx.add(f"{j.source}: job '{j.id}' (gate {j.gate}) cannot need '{n}' from a later gate ({by_id[n].gate})")
-    for r in p.policy:
-        for g in r.gates:
-            if g not in gate_order:
-                ctx.add(f"pipeline.yml: policy '{r.id}' references unknown gate '{g}'")
+                ctx.job(j.source, f"job '{j.id}' (gate {j.gate}) cannot need '{n}' from a later gate ({by_id[n].gate})")
+    for rule in p.policy:
+        for gid in rule.gates:
+            if gid not in gate_order:
+                ctx.add(f"{pf}: policy '{rule.id}' references unknown gate '{gid}'")
     for g in p.gates:
         # a gate without jobs never runs, so its minimum would never be checked: say so now
         if g.coverage and g.coverage.missing == "fail" and not p.jobs_in(g.id):
-            ctx.add(f"pipeline.yml: gate '{g.id}' sets `coverage: {g.coverage.min:g}` but has no jobs; add a job with "
+            ctx.add(f"{pf}: gate '{g.id}' sets `coverage: {g.coverage.min:g}` but has no jobs; add a job with "
                     "`parser: coverage` to it, or remove the minimum (or set `missing: ignore`)")
     vcs = p.vcs or {}
     for g in vcs.get("gates", []):
         if g not in gate_order:
-            ctx.add(f"pipeline.yml: vcs.gates lists unknown gate '{g}'")
+            ctx.add(f"{pf}: vcs.gates lists unknown gate '{g}'")
     if vcs.get("provider") in ("gitea", "forgejo") and not vcs.get("api_url"):
-        ctx.add("pipeline.yml: vcs.api_url is required for Gitea/Forgejo, e.g. https://codeberg.org/api/v1")
+        ctx.add(f"{pf}: vcs.api_url is required for Gitea/Forgejo, e.g. https://codeberg.org/api/v1")
     envs = p.environments or {}
     for name, env in envs.items():
         for g in env.get("requires", []):
             if g not in gate_order:
-                ctx.add(f"pipeline.yml: environment '{name}' requires unknown gate '{g}'")
+                ctx.add(f"{pf}: environment '{name}' requires unknown gate '{g}'")
         for other in env.get("after", []):
             if other == name:
-                ctx.add(f"pipeline.yml: environment '{name}' cannot come after itself")
+                ctx.add(f"{pf}: environment '{name}' cannot come after itself")
             elif other not in envs:
-                ctx.add(f"pipeline.yml: environment '{name}' comes after unknown environment '{other}'")
+                ctx.add(f"{pf}: environment '{name}' comes after unknown environment '{other}'")
     if not ctx.problems:
         try:
             toposort(p.jobs)

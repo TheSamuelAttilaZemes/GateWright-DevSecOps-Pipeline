@@ -27,9 +27,13 @@ jobs:
         python: ["3.12"]
         include:
           - os: ubuntu-latest
-            python: "3.10"          # oldest supported
+            python: "3.11"          # oldest supported
           - os: ubuntu-latest
             python: "3.13"
+          - os: ubuntu-latest
+            python: "3.14"
+          - os: ubuntu-latest
+            python: "3.15"          # newest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
@@ -50,16 +54,18 @@ jobs:
       - name: Tests
         if: ${{ !(runner.os == 'Linux' && matrix.python == '3.12') }}
         run: python -m pytest -ra
+      - name: Type check (mypy)
+        if: ${{ runner.os == 'Linux' && matrix.python == '3.12' }}
+        run: python -m mypy
       # Linux is the reference platform for the 100% rule (lines + branches, settings in
       # pyproject.toml). Windows takes other OS branches, so there it isn't enforced.
-      - name: Tests with 100% coverage (Linux reference run)
+      # Gatewright runs its own pipeline (.gatewright/): lint, types, SAST, dependency audit, then the tests under
+      # coverage, which fail below 100%. A Gatewright that can't run its own pipeline fails its own CI.
+      - name: Gatewright on itself, with 100% coverage (Linux reference run)
         if: ${{ runner.os == 'Linux' && matrix.python == '3.12' }}
         env:
           GATEWRIGHT_TEST_IMAGE: python:3.12-alpine
-        run: |
-          python -m coverage run -m pytest -ra
-          python -m coverage combine
-          python -m coverage report
+        run: gatewright run --no-cache --report md,junit
       - name: Gatewright doctor (for the log)
         if: always()
         continue-on-error: true     # no git host token in CI

@@ -7,7 +7,9 @@ The cache key is a SHA-256 over: the job definition (every field), the tool's
 `inputs:` globs (default: all files, minus IGNORED_DIRS). Only PASSED/WARN
 results are stored (.gatewright/cache/<job>.json); failures always re-run.
 Container jobs (`image:`) are never cached, because the image can change
-without its name changing.
+without its name changing. A hit also needs the files of the run it comes from
+(artifacts.restore). Untrusted commits have a cache of their own (cache/untrusted): a
+pull request must not be able to leave results that your own commits then use.
 """
 
 from __future__ import annotations
@@ -98,7 +100,7 @@ class Cache:
         """Delete all cached results; returns how many were removed."""
         n = 0
         if self.dir.exists():
-            for f in self.dir.glob("*.json"):
+            for f in self.dir.rglob("*.json"):
                 f.unlink()
                 n += 1
         return n

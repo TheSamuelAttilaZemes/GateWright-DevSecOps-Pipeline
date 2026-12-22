@@ -17,11 +17,13 @@ To add a key: add a `Binding` to BINDINGS and an `action_<name>` method.
 
 from __future__ import annotations
 
+from typing import Literal, cast
+
 import functools
 import sqlite3
 from pathlib import Path
 
-from rich.console import Group
+from rich.console import Group, RenderableType
 from rich.markup import escape
 from rich.text import Text
 from textual import on, work
@@ -36,7 +38,7 @@ from textual.widgets.selection_list import Selection as SLItem
 from .engine import Engine, Selection
 from .hardware import detect, live_usage, make_budget, pick_profile
 from .history import History
-from .models import ERROR, FAILED, JobResult, Pipeline, RunResult, fmt_bytes
+from .models import ERROR, FAILED, JobResult, Pipeline, RunResult, fmt_bytes, plain
 from .render import STYLE, error_panel, status_text
 from .runner import describe_command, tool_available
 from .tui_open import OpenBuild
@@ -57,6 +59,11 @@ def _nothing() -> Pipeline:
     here = state_dir() / "_none"
     here.mkdir(parents=True, exist_ok=True)
     return Pipeline(name="nothing open (press o)", root=str(here), gates=[], jobs=[])
+
+
+def _category_items(p: Pipeline) -> list[SLItem]:
+    """The CATEGORIES checkboxes: the pipeline's own categories (pipeline.yml `categories:`), all ticked."""
+    return [SLItem(Text(c.label, style=c.colour or ""), c.id, True) for c in p.categories]
 
 
 def _while_mounted(fn):
@@ -141,7 +148,7 @@ class GatewrightApp(App):
                 yield SelectionList[str](
                     *[SLItem(f"{g.id}  [{g.mode}]", g.id, g.enabled) for g in self.p.gates], id="gates")
                 yield Label("CATEGORIES")
-                yield SelectionList[str](*[SLItem(c, c, True) for c in ("dev", "sec", "ops")], id="cats")
+                yield SelectionList[str](*_category_items(self.p), id="cats")
                 yield Label("MACHINE")
                 yield Static(id="resources")
                 yield Static(id="status")
@@ -168,7 +175,7 @@ class GatewrightApp(App):
                          ("Time", "time"), ("Issues", "issues"), ("Note", "note")):
             t.add_column(col, key=key)
         h = self.query_one("#history-table", DataTable)
-        for col in ("Run", "Started", "Status", "Commit", "Gates", "Time"):
+        for col in ("Run", "Started", "Status", "Commit", "Gates", "Time", "Pipeline file"):
             h.add_column(col)
         q = self.query_one("#queue-table", DataTable)
         for col in ("#", "State", "What", "Trust", "Title", "Run"):
@@ -183,8 +190,8 @@ class GatewrightApp(App):
 
     def _show_subject(self) -> None:
         """Fill everything from the current pipeline and its last run."""
-        self.sub_title = f"{self.p.name} · profile {self.profile} · {self.hw.summary()}"
-        self.last_run = self.history.load("last")
+        self.sub_title = f"{self.p.name}{f' ({self.p.file})' if self.p.file else ''} · profile {self.profile} · {self.hw.summary()}"
+        self.last_run = self.history.load("last", self.p.file)
         self._fill_jobs_table(self.last_run)
         self._refresh_history()
         self._update_status()
@@ -222,6 +229,9 @@ class GatewrightApp(App):
             gates = self.query_one("#gates", SelectionList)
             gates.clear_options()
             gates.add_options([SLItem(f"{g.id}  [{g.mode}]", g.id, g.enabled) for g in self.p.gates])
+            cats = self.query_one("#cats", SelectionList)
+            cats.clear_options()
+            cats.add_options(_category_items(self.p))
             self.query_one("#logview", RichLog).clear()
             self.query_one("#report-md", Markdown).update("_Not run yet._")
             self._show_errors(None)
@@ -246,7 +256,8 @@ class GatewrightApp(App):
     def _selection(self) -> Selection:
         gates = list(self.query_one("#gates", SelectionList).selected)
         cats = list(self.query_one("#cats", SelectionList).selected)
-        return Selection(gates=gates or None, categories=cats if len(cats) < 3 else None,
+        every = len(cats) >= len(self.p.categories)   # all ticked: no filter, so new jobs are never left out
+        return Selection(gates=gates or None, categories=None if every else cats,
                          use_cache=self.use_cache, mode_override=self.mode_override,
                          reports=["md", "html", "pdf", "sarif", "junit"])
 
@@ -303,8 +314,8 @@ class GatewrightApp(App):
                 for j in self.p.jobs_in(g.id):
                     t.add_row(*self._row(g.id, j.id, j.category, "queued", note="not run yet"), key=j.id)
             return
-        for g in run.gates:
-            for r in g.jobs:
+        for gr in run.gates:
+            for r in gr.jobs:
                 self._set_result(r, add=True)
 
     @_while_mounted
@@ -330,7 +341,7 @@ class GatewrightApp(App):
             return
         r = self.results.get(jid)
         j = self.p.job(jid)
-        parts = []
+        parts: list[RenderableType] = []
         if j:
             parts.append(Text.assemble((f"{j.title}", "bold"), f"  [{j.category}] gate {j.gate}"))
             parts.append(Text(f"$ {describe_command(j)}", style="dim"))
@@ -351,7 +362,7 @@ class GatewrightApp(App):
     def _select_first_failed(self) -> None:
         t = self.query_one("#jobs", DataTable)
         for i, key in enumerate(t.rows):
-            if self.row_status.get(key.value) in (FAILED, ERROR):
+            if self.row_status.get(cast(str, key.value)) in (FAILED, ERROR):
                 t.move_cursor(row=i)
                 self.selected_job = key.value
                 self._show_errors(key.value)
@@ -372,7 +383,7 @@ class GatewrightApp(App):
         h.clear()
         for r in self.history.list(50):
             h.add_row(r["id"], r["started"], status_text(r["status"]), (r["commit_sha"] or "")[:8],
-                      r["gates"], f"{r['duration']:.1f}s", key=r["id"])
+                      r["gates"], f"{r['duration']:.1f}s", Text(r["pipeline_file"] or "pipeline.yml"), key=r["id"])
 
     def _write_log(self, text, style: str = "") -> None:
         self.query_one("#logview", RichLog).write(Text(text, style=style) if isinstance(text, str) else text)
@@ -446,8 +457,8 @@ class GatewrightApp(App):
         for i in items:
             trust = Text("trusted", style="green") if i.trusted else Text("untrusted" + (" (fork)" if i.from_fork else ""),
                                                                           style="bold red")
-            t.add_row(str(i.id), Text(i.state, style=style.get(i.state, "")), i.label, trust, i.title[:40],
-                      f"{i.run_id} {i.result}".strip(), key=str(i.id))
+            t.add_row(str(i.id), Text(i.state, style=style.get(i.state, "")), Text(plain(i.label)), trust,
+                      Text(plain(i.title)[:40]), f"{i.run_id} {i.result}".strip(), key=str(i.id))
         if items and keep is not None and keep < len(items):
             t.move_cursor(row=keep)
         pending = sum(1 for i in items if i.state == "pending")
@@ -463,7 +474,7 @@ class GatewrightApp(App):
             self.notify("No queue item selected (open the Queue tab with u).", severity="warning")
             return None, None
         key = list(t.rows)[t.cursor_row].value
-        return Queue(self.data_root), int(key)
+        return Queue(self.data_root), int(cast(str, key))
 
     def action_approve(self) -> None:
         """`a`: approve the highlighted queue item (the watcher then runs that exact commit)."""
@@ -602,6 +613,6 @@ class GatewrightApp(App):
         self._show_report(run)
         self._select_first_failed()
         self.action_tab("errors")
-        sev = "information" if run.status in ("passed",) else "warning" if run.status == "warn" else "error"
+        sev: Literal["information", "warning", "error"] = "information" if run.status in ("passed",) else "warning" if run.status == "warn" else "error"
         self.notify(escape(f"Run {run.status.upper()} · report: {Path(run.artifact_dir) / 'report.md'}"),
                     severity=sev, timeout=8)

@@ -12,7 +12,7 @@ your jobs use, and prints the install command for **your** system.
 | `... has no venv module. Install it: sudo apt install python3-venv` | Debian-based systems ship `venv` separately. Install it, or re-run `install.sh` without `--no-system`. |
 | `Need root to run: ... (no sudo/doas found)` | Run the printed command as root, then `sh install.sh --no-system`. |
 | `Could not install: ... Check your network/mirror` | Your package mirror is unreachable. Fix the network/mirror, or install the listed packages yourself and use `--no-system`. |
-| `No Python >= 3.10 with venv found` | Install a newer Python (e.g. `python3.12` + `python3.12-venv`) or pass `--python /path/to/python3.12`. |
+| `No Python >= 3.11 with venv found` | Install a newer Python (e.g. `python3.12` + `python3.12-venv`) or pass `--python /path/to/python3.12`. |
 | PDF reports unavailable | Pango is missing. `gatewright doctor` shows the package for your OS (e.g. `sudo apt install -y libpango-1.0-0 libpangoft2-1.0-0`). Markdown/HTML reports always work. |
 
 ## Running
@@ -78,7 +78,8 @@ your jobs use, and prints the install command for **your** system.
 | Message | Fix |
 |---|---|
 | `unknown key ('colour' was unexpected)` | Typo in a key. See [configuration.md](configuration.md). |
-| `must be one of ['dev', 'sec', 'ops'], got 'qa'` | Use one of the listed values. |
+| `must be one of [...], got '...'` | Use one of the listed values. |
+| `uses unknown category 'qa'` | Add the category to `categories:` in `pipeline.yml`, or use one of the listed ones. |
 | `uses unknown gate 'deploy'` | Add the gate to `pipeline.yml`, or fix the name. |
 | `cannot need 'x' from a later gate` | A job can only depend on jobs in the same or an **earlier** gate. |
 | `dependency cycle detected: a -> b -> a` | Remove one of the `needs`. |

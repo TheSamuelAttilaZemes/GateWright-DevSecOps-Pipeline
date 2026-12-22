@@ -9,6 +9,12 @@ pytest tests/test_tui.py    # the terminal UI, driven headlessly
 
 Every skipped test prints why it was skipped.
 
+Faster, on several processes (pytest-xdist; use about half of your CPUs, some tests measure time):
+
+```bash
+pytest -n 6 --dist worksteal
+```
+
 ## 100% coverage: lines and branches
 
 Gatewright's own tests cover **every line and every branch** of the `gatewright` package. This is
@@ -22,7 +28,7 @@ python -m coverage report             # exits 2 and lists the missing lines if a
 
 The same rule is enforced in three places:
 
-1. **The self-pipeline** (`gatewright run` in this repo): `unit-tests` runs the suite once under coverage,
+1. **The self-pipeline** (`gatewright run` in this repo, also in CI): `unit-tests` runs the suite once under coverage,
    `coverage` fails below 100%, and the test gate's `coverage: 100` setting blocks the gate.
    The `tests-ran` policy makes sure an empty test run can't pass.
 2. **CI** on Linux / Python 3.12 (`.github/workflows/tests.yml`).
@@ -36,6 +42,17 @@ depends on the machine is tested with fakes too (a fake `docker` program, a fake
 both values of `NO_COLOR`, both uid 0 and a normal uid). If you add code like that, test both sides.
 Check it like this: `GATEWRIGHT_TEST_IMAGE=none:0 python -m coverage run -m pytest` as a normal user
 in a venv must still report 100%.
+
+## Type checking
+
+```bash
+python -m mypy          # settings in pyproject.toml ([tool.mypy]); must report no issues
+```
+
+mypy checks every module of `gatewright/`, also the bodies of functions without annotations
+(`check_untyped_defs`). Like coverage, it checks for **Linux**, the reference platform: Windows-only calls are
+marked `# type: ignore[...]` with the reason next to them. It runs in the self-pipeline (job `types` in the
+commit gate), in CI, and before every pull request. Stricter rules (`--strict`) are added module by module.
 
 ### Pragmas: only for code the test OS can't run
 
@@ -62,6 +79,9 @@ A new pragma needs a reason in the code and a row here, and a reviewer should as
 
 | File | What it covers |
 |---|---|
+| `test_yaml_loader.py` | Hostile YAML (bombs, loops, double keys), line numbers, ids that break files; random text and random pipelines (hypothesis): never a traceback |
+| `test_pipeline_files.py` | `-f`, `$GATEWRIGHT_PIPELINE`, named pipelines, `include:` and what it refuses, files outside the project, rerun, local builds, TUI |
+| `test_gate_proof.py` | What a run proves: partial gates, other commits, cached files in the artifact, separate cache for untrusted commits, automatic rollback |
 | `test_config.py` | Config loading, every validation message, templates, built-in validator vs. jsonschema (random configs) |
 | `test_engine.py` | Real runs end to end: gates, enforced/advisory, dependencies, timeouts, missing tools, retries, secrets masking, cache, rerun-failed, baseline + policy, history/diff, gate `requires` (with git), selection, dry run, scheduler limits, memory watchdog, cancel, manifest |
 | `test_parsers.py` | Every parser with sample output, infra classification, fingerprints, SARIF/JUnit/Markdown/HTML exports |
@@ -124,14 +144,15 @@ Mention the result in your pull request: these real-distribution runs are the ga
 
 ## Gatewright tests itself
 
-The repository has its own `.gatewright/` pipeline: `gatewright run` in the repo lints, security-scans and
-tests Gatewright with Gatewright, and enforces 100% coverage (see above). A run that drops a single
+The repository has its own `.gatewright/` pipeline: `gatewright run` in the repo lints, type-checks, security-scans
+and tests Gatewright with Gatewright, and enforces 100% coverage (see above). CI runs it too, on Linux. A run that drops a single
 line of coverage fails the `test` gate and prints the missing lines in the `coverage` job log.
 
 ## CI
 
-`.github/workflows/tests.yml` runs the suite on Linux (Python 3.10, 3.12 with the 100% rule, 3.13) and Windows, for every
-pull request and for `main` and `development`. GitHub's own runners are free for public repositories. If you don't use
+`.github/workflows/tests.yml` runs the suite on Linux (Python 3.11, 3.12, 3.13, 3.14, 3.15) and Windows, for every
+pull request and for `main` and `development`. On Linux with Python 3.12 it also runs mypy, and **Gatewright runs its own
+pipeline** (`gatewright run`): lint, types, SAST, dependency audit and the tests with the 100% rule. GitHub's own runners are free for public repositories. If you don't use
 GitHub, delete the folder and run the same commands from any CI, or from Gatewright itself.
 
 ## Writing tests

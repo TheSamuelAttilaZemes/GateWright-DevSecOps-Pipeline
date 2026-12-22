@@ -21,7 +21,7 @@ _TYPES = {
     "array": lambda v: isinstance(v, list),
     "string": lambda v: isinstance(v, str),
     "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v,   # not .nan: it passes every limit
     "boolean": lambda v: isinstance(v, bool),
     "null": lambda v: v is None,
 }
@@ -35,6 +35,7 @@ class SchemaError:
     validator_value: Any
     instance: Any
     absolute_path: list = field(default_factory=list)
+    extra: list = field(default_factory=list)      # additionalProperties: the unexpected keys
 
 
 def _type_ok(value, t) -> bool:
@@ -96,7 +97,9 @@ def iter_errors(instance, schema: dict, path: list | None = None) -> Iterator[Sc
         if extra is False and unexpected:
             names = ", ".join(repr(k) for k in unexpected)
             verb = "was" if len(unexpected) == 1 else "were"
-            yield err(f"Additional properties are not allowed ({names} {verb} unexpected)", "additionalProperties")
+            problem = err(f"Additional properties are not allowed ({names} {verb} unexpected)", "additionalProperties")
+            problem.extra = unexpected
+            yield problem
         for k, v in instance.items():
             if k in props:
                 yield from iter_errors(v, props[k], path + [k])

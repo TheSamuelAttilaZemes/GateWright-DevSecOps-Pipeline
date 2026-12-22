@@ -4,7 +4,7 @@
     Gatewright installer for Windows (the counterpart of install.sh).
 
 .DESCRIPTION
-    1. finds Python 3.10 or newer
+    1. finds Python 3.11 or newer
     2. installs Gatewright into its own virtual environment, so your Python is never touched
     3. puts gatewright.exe in a folder on your PATH (or tells you what to add)
     4. checks that the command works
@@ -57,13 +57,13 @@ function Invoke-Step([string]$Exe, [string[]]$Arguments) {
 function Test-Python([string]$Exe) {
     if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $false }
     $ver = & $Exe -c 'import sys; print(sys.version_info[0] * 100 + sys.version_info[1])'
-    return ($LASTEXITCODE -eq 0) -and ([int]$ver -ge 310)
+    return ($LASTEXITCODE -eq 0) -and ([int]$ver -ge 311)
 }
 
 function Find-Python {
     if ($Python) {
         if (Test-Python $Python) { return $Python }
-        throw "$Python is not Python 3.10 or newer."
+        throw "$Python is not Python 3.11 or newer."
     }
     $found = @()
     if (Get-Command py.exe -ErrorAction SilentlyContinue) {
@@ -75,7 +75,7 @@ function Find-Python {
     $found += @(Get-Command python.exe -All -ErrorAction SilentlyContinue |
         Where-Object { $_.Source -notlike '*\WindowsApps\*' } | ForEach-Object { $_.Source })
     foreach ($exe in $found) { if (Test-Python $exe) { return $exe } }
-    throw 'Python 3.10 or newer was not found. Install it from https://www.python.org/downloads/windows/ and run this again.'
+    throw 'Python 3.11 or newer was not found. Install it from https://www.python.org/downloads/windows/ and run this again.'
 }
 
 if ($Uninstall) {

@@ -37,7 +37,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, cast
 
 import psutil
 
@@ -334,6 +334,11 @@ CANCEL_REASON = "run cancelled by user"   # JobHandle.kill() reason used when th
 GATEWRIGHT_VARS = ("GATEWRIGHT_OUT", "GATEWRIGHT_RUN_ID", "GATEWRIGHT_JOB", "GATEWRIGHT_GATE")
 
 
+def _literal(value: str) -> Callable[[re.Match[str]], str]:
+    """A re.sub replacement that inserts `value` as it is (no backslash or group processing)."""
+    return lambda _m: value
+
+
 def expand_gatewright_vars(text: str, values: dict[str, str]) -> str:
     """Substitute Gatewright's own variables in a command so the same job file works in
     sh, bash, cmd.exe and PowerShell ($X, ${X}, %X% and $env:X)."""
@@ -343,7 +348,7 @@ def expand_gatewright_vars(text: str, values: dict[str, str]) -> str:
             continue
         for pat in (f"${{{k}}}", f"$env:{k}", f"%{k}%"):
             text = text.replace(pat, v)
-        text = re.sub(rf"\${k}(?![A-Za-z0-9_])", lambda m, v=v: v, text)
+        text = re.sub(rf"\${k}(?![A-Za-z0-9_])", _literal(v), text)
     return text
 
 
@@ -440,7 +445,7 @@ def _docker_argv(job: Job, root: str, run_id: str, out_dir: str, secret_names: l
         argv += ["-e", k]
     for s in secret_names:
         argv += ["-e", s]  # value is inherited from our env, never on the command line
-    argv += [job.image, "sh", "-c", job.run]
+    argv += [cast(str, job.image), "sh", "-c", job.run]
     return argv, name
 
 
@@ -491,7 +496,8 @@ def job_environ(job: Job, trusted: bool) -> dict[str, str]:
     hidden = set() if trusted else {*(s.upper() for s in job.secrets), "VCS_TOKEN", "VCS_WEBHOOK_SECRET", "GH_TOKEN", "GITHUB_TOKEN",
                                     "GITLAB_TOKEN", "SSH_AUTH_SOCK"}
     return {k: v for k, v in os.environ.items()
-            if not k.upper().startswith("GATEWRIGHT_SECRET_") and k.upper() not in hidden}
+            if not k.upper().startswith("GATEWRIGHT_SECRET_") and k.upper() not in hidden
+            and k.upper() != "GATEWRIGHT_PIPELINE"}     # a job that starts Gatewright itself must not inherit the choice
 
 
 def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
@@ -531,7 +537,7 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
             return done(SKIPPED, note=f"optional tool `{job.tool_name}` not installed")
         # a container job needs docker here; its own command is looked up inside the image
         needed = Job(job.id, job.gate, "docker", tool="docker") if job.image else job
-        err = classify_infra(needed, 127, "", False)
+        err = cast(JobError, classify_infra(needed, 127, "", False))   # exit 127 is always "not installed"
         Path(log_file).write_text(f"error: `{needed.tool_name}` is not installed\n", encoding="utf-8")
         return done(ERROR, [err])
 
@@ -589,11 +595,11 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
             err_lines: list[str] = []
             if job.image:
                 argv, handle.container = _docker_argv(job, root, run_id, out_dir, list(secret_env), attempt)
-                popen_args = {"args": argv}
+                popen_args: dict[str, Any] = {"args": argv}
             else:
                 args, use_shell, _ = shell_command(run_text, job.shell)
                 popen_args = {"args": args, "shell": use_shell}  # nosec B602 - job commands are user-defined
-            kwargs = {}
+            kwargs: dict[str, Any] = {}
             if os.name == "posix":
                 kwargs["start_new_session"] = True
                 if nice:
@@ -611,7 +617,7 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
                 break
             if os.name == "nt" and nice:  # pragma: no cover - Windows only (POSIX uses os.nice above)
                 try:
-                    psutil.Process(proc.pid).nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+                    psutil.Process(proc.pid).nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)  # type: ignore[attr-defined]
                 except (psutil.Error, AttributeError):
                     pass
             setattr(proc, OWN_GROUP, True)   # see winsupport.request_stop
@@ -693,14 +699,14 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
     # nonzero exit but structured parser found nothing -> generic fallback
     if exit_code != 0 and not errors and not metrics.get("findings.ignored"):
         from .errors import PARSERS
-        errors, _ = PARSERS["generic"](job, stdout_m, stderr_m, exit_code, root, None)
+        errors, _ = PARSERS["generic"](job, stdout_m, stderr_m, cast(int, exit_code), root, None)
 
-    for e in errors:
-        e.raw = secrets.mask(plain(e.raw))
-        e.human = secrets.mask(plain(e.human))
+    for err in errors:
+        err.raw = secrets.mask(plain(err.raw))
+        err.human = secrets.mask(plain(err.human))
     if suppress:
-        for e in finalize_all(errors, root):
-            suppress(e)
+        for err in finalize_all(errors, root):
+            suppress(err)
 
     threshold = SEVERITY_RANK.get(job.fail_on, 0)
     blocking = [e for e in errors if not e.suppressed and SEVERITY_RANK.get(e.severity, 0) >= threshold]

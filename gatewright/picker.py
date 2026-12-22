@@ -19,7 +19,7 @@ import shutil
 import subprocess  # nosec B404 - fixed commands, no user input in them
 import sys
 import tempfile
-from typing import Callable
+from typing import Callable, cast
 
 TITLE = "Gatewright: choose what to test"
 PID_MARK = "gatewright-dialog-pid:"
@@ -145,7 +145,7 @@ class Picker:
             self._stop(self.proc)
 
     def _stop(self, proc: subprocess.Popen) -> None:
-        if not (self.wsl and proc.args[0].endswith(".exe")):
+        if not (self.wsl and str(cast(list, proc.args)[0]).endswith(".exe")):
             proc.kill()
         elif self.remote_pid.isdigit():     # not known yet: _read() stops it as soon as it is
             try:

@@ -4,13 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gatewright-pipeline"
-version = "0.7.1"
+version = "0.7.4"
 description = "Gatewright Pipeline: a self-hosted, hardware-aware DevSecOps pipeline with gates, human-readable errors, reports and a terminal UI"
-readme = "README.md"
-requires-python = ">=3.10"
+readme = "docs/pypi.md"
+requires-python = ">=3.11"
 license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE.md", "NOTICE"]
 authors = [{name = "Samuel Attila Zemes"}]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
+  "Environment :: Console",
+  "Topic :: Software Development :: Testing",
+  "Topic :: Software Development :: Build Tools",
+]
 dependencies = [
   "pyyaml>=6",
   "jinja2>=3",
@@ -21,11 +34,14 @@ dependencies = [
 ]
 
 [project.urls]
+Documentation = "https://github.com/TheSamuelAttilaZemes/GateWright-DevSecOps-Pipeline/blob/main/docs/operating.md"
+Changelog = "https://github.com/TheSamuelAttilaZemes/GateWright-DevSecOps-Pipeline/blob/main/CHANGELOG.md"
+Issues = "https://github.com/TheSamuelAttilaZemes/GateWright-DevSecOps-Pipeline/issues"
 Repository = "https://github.com/TheSamuelAttilaZemes/GateWright-DevSecOps-Pipeline"
 
 [project.optional-dependencies]
 pdf = ["weasyprint>=60"]
-dev = ["pytest>=7", "coverage>=7.4", "ruff", "bandit", "jsonschema"]
+dev = ["pytest>=7", "pytest-xdist>=3", "hypothesis>=6.100", "coverage>=7.4", "ruff", "bandit", "jsonschema", "mypy>=1.10", "types-PyYAML", "types-psutil"]
 tools = ["ruff", "bandit", "pytest", "coverage", "pip-audit"]   # scanners used by the starter pipelines
 
 [project.scripts]
@@ -36,6 +52,19 @@ include = ["gatewright*"]
 
 [tool.setuptools.package-data]
 gatewright = ["templates/*", "tui.tcss"]
+
+# Type checking (docs/testing.md): `python -m mypy` must report nothing. Linux is the reference platform, as for coverage.
+[tool.mypy]
+files = ["gatewright"]
+python_version = "3.11"
+platform = "linux"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+module = ["weasyprint"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

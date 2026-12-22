@@ -34,7 +34,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, cast
 
 from . import artifacts, signing
 from .history import History
@@ -129,7 +129,8 @@ class Deployer:
                 rows = c.execute("SELECT * FROM deployments WHERE env=? ORDER BY id DESC LIMIT ?", (env, limit))
             else:
                 rows = c.execute("SELECT * FROM deployments ORDER BY id DESC LIMIT ?", (limit,))
-            return [Deployment(**{k: (r[k] if r[k] is not None else "") for k in r.keys()}) for r in rows]
+            return [Deployment(**cast(dict[str, Any], {k: (r[k] if r[k] is not None else "") for k in r.keys()}))
+                    for r in rows]
 
     def current(self, env: str) -> Deployment | None:
         """What is live in `env` now: the latest successful deploy or rollback."""
@@ -140,7 +141,7 @@ class Deployer:
             cur = c.execute("INSERT INTO deployments (env, run_id, commit_sha, kind, status, started, by, "
                             "previous_run_id, log_dir) VALUES (?,?,?,?,?,?,?,?,?)",
                             (env, run.run_id, run.commit, kind, "running", _now(), by, previous, str(log_dir)))
-            return cur.lastrowid
+            return cast(int, cur.lastrowid)
 
     def _finish(self, dep_id: int, status: str, note: str = "") -> None:
         with closing(self._conn()) as c, c:
@@ -165,6 +166,9 @@ class Deployer:
         if not rollback:
             if run.status not in (PASSED, WARN):
                 out.append(f"run {run.run_id} is {run.status.upper()}; only passing runs can be promoted")
+            if run.pipeline_file:
+                out.append(f"run {run.run_id} was made with {run.pipeline_file}; only runs of the project's own "
+                           "pipeline.yml can be promoted")
             gates = {g.gate: g for g in run.gates}
             for req in env.requires:
                 g = gates.get(req)
@@ -172,6 +176,8 @@ class Deployer:
                     out.append(f"gate `{req}` was not part of run {run.run_id}")
                 elif g.status not in (PASSED, WARN):
                     out.append(f"gate `{req}` did not pass in run {run.run_id} (it was {g.status})")
+                elif g.partial:
+                    out.append(f"gate `{req}` proves nothing in run {run.run_id}: {g.partial}")
             for prev_env in env.after:
                 if not any(d.run_id == run.run_id and d.status == SUCCEEDED for d in self.deployments(prev_env, 500)):
                     out.append(f"run {run.run_id} has not been deployed to `{prev_env}` yet "
@@ -192,7 +198,7 @@ class Deployer:
     # ------------------------------------------------------------------ actions
     def _locked(self, env_name: str, action: Callable[[], Deployment]) -> Deployment:
         """One deployment per environment at a time, also between processes."""
-        name = re.sub(r"[^A-Za-z0-9_.-]", "_", self.env(env_name).name)
+        name = _file_name(self.env(env_name).name)
         try:
             with file_lock(Path(self.root) / ".gatewright" / "deployments" / f"{name}.lock"):
                 return action()
@@ -248,7 +254,7 @@ class Deployer:
         cur = self.current(env.name)
         log_dir = Path(self.root) / ".gatewright" / "deployments" / "pending"
         dep_id = self._record(env.name, run, kind, by, cur.run_id if cur else "", log_dir)
-        log_dir = Path(self.root) / ".gatewright" / "deployments" / f"{dep_id}-{env.name}"
+        log_dir = Path(self.root) / ".gatewright" / "deployments" / f"{dep_id}-{_file_name(env.name)}"
         log_dir.mkdir(parents=True, exist_ok=True)
         with closing(self._conn()) as c, c:
             c.execute("UPDATE deployments SET log_dir=? WHERE id=?", (str(log_dir), dep_id))
@@ -272,13 +278,19 @@ class Deployer:
                 note = _first_error(ver)
                 self.log(f"✗ verify of {env.name} failed: {note}")
                 if env.auto_rollback and cur and cur.run_id != run.run_id and kind == "deploy":
-                    self._finish(dep_id, ROLLED_BACK, f"verify failed: {note}; rolled back to {cur.run_id}")
-                    self.log(f"↩ auto-rollback of {env.name} to {cur.run_id}")
-                    back = self._deploy(self.load_run(cur.run_id), env, "rollback", "auto-rollback")
-                    if self.notifier:
+                    problem, still = self._auto_rollback(env, cur.run_id)
+                    if problem:
+                        self.log(f"✗ {env.name} was NOT rolled back: {problem}")
+                        self._finish(dep_id, VERIFY_FAILED, f"{note}; NOT rolled back to {cur.run_id}: {problem}")
+                    else:
+                        self._finish(dep_id, ROLLED_BACK, f"verify failed: {note}; rolled back to {cur.run_id}{still}")
+                    if self.notifier and problem:
+                        self.notifier.deployment("deploy_failed", env.name, run.run_id,
+                                                 f"verify failed: {note}. NOT rolled back to {cur.run_id}: {problem}")
+                    elif self.notifier:
                         self.notifier.deployment("rolled_back", env.name, run.run_id,
                                                  f"Verify failed after deploying {run.run_id} ({note}). "
-                                                 f"Rolled back to {cur.run_id}: {back.status}.")
+                                                 f"Rolled back to {cur.run_id}{still}.")
                     return self._get(dep_id)
                 self._finish(dep_id, VERIFY_FAILED, note)
                 if self.notifier:
@@ -295,10 +307,24 @@ class Deployer:
                                      f"{kind}: {env.name} now runs {run.run_id} (commit {run.commit[:8]}), by {by}.")
         return self._get(dep_id)
 
+    def _auto_rollback(self, env: Environment, run_id: str) -> tuple[str, str]:
+        """Put the previous artifact back. Returns (why it is not back, what is wrong although it is back)."""
+        target = self.history.load(run_id)
+        if not target:
+            return f"run {run_id} is not in the history", ""
+        issues = self.problems(target, env, rollback=True)      # like a rollback by hand: never a changed artifact
+        if issues:
+            return issues[0], ""
+        self.log(f"↩ auto-rollback of {env.name} to {run_id}")
+        back = self._deploy(target, env, "rollback", "auto-rollback")
+        if back.status == DEPLOY_FAILED:
+            return f"the rollback failed too: {back.note}", ""
+        return "", "" if back.status == SUCCEEDED else f", but its verify fails too: {back.note}"
+
     def _step(self, step: str, command: str, run: RunResult, env: Environment, dep_id: int, log_dir: Path) -> JobResult:
         job = Job(id=f"{step}-{env.name}", gate="deploy", category="ops", run=command, timeout=env.timeout,
                   secrets=list(env.secrets), shell=env.shell, cache=False,  # nosec B604 - `shell` is a config string
-                  env={**{k: str(v) for k, v in env.env.items()},
+                  env={**{str(k): str(v) for k, v in env.env.items()},
                        "GATEWRIGHT_ARTIFACT": run.artifact_dir, "GATEWRIGHT_DEPLOY_RUN_ID": run.run_id,
                        "GATEWRIGHT_COMMIT": run.commit, "GATEWRIGHT_ENV": env.name,
                        "GATEWRIGHT_DEPLOY_ID": str(dep_id)})
@@ -318,6 +344,11 @@ class Deployer:
 
     def _get(self, dep_id: int) -> Deployment:
         return next(d for d in self.deployments(None, 1000) if d.id == dep_id)
+
+
+def _file_name(env: str) -> str:
+    """An environment's name (any text) as part of a file name."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", env)
 
 
 def _first_error(res: JobResult) -> str:

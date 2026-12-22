@@ -26,6 +26,8 @@ import yaml
 from .config import load_yaml_text
 from .models import JobError, RunResult
 
+MAX_BASELINE = 64 * 1024 * 1024     # characters: `baseline create` writes it, and a big project has many findings
+
 
 @dataclass
 class Suppression:
@@ -68,7 +70,7 @@ class Baseline:
         if not self.path.exists():
             return
         try:
-            data = load_yaml_text(self.path.read_text(encoding="utf-8")) or {}
+            data = load_yaml_text(self.path.read_text(encoding="utf-8"), MAX_BASELINE) or {}
         except Exception as e:  # yaml.YAMLError and friends: a broken baseline must not stop the pipeline
             self.warnings.append(f"baseline.yml could not be read ({e}); no suppressions applied")
             return
@@ -123,7 +125,7 @@ class Baseline:
         Returns (path, number added). Existing entries are kept.
         """
         path = Path(root) / ".gatewright" / "baseline.yml"
-        data = load_yaml_text(path.read_text(encoding="utf-8")) if path.exists() else None
+        data = load_yaml_text(path.read_text(encoding="utf-8"), MAX_BASELINE) if path.exists() else None
         data = data or {}
         items = data.get("suppressions", []) or []
         known = {s.get("fingerprint") for s in items}

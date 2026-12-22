@@ -128,8 +128,7 @@ class Scheduler:
                 if st == "wait":
                     continue
                 if st == "bad":
-                    failed = [d for d in job.needs if (results.get(d) or external.get(d)) and
-                              not (results.get(d) or external.get(d)).ok]
+                    failed = [d for d in job.needs if (dep := results.get(d) or external.get(d)) and not dep.ok]
                     res = JobResult(job.id, job.gate, job.category, BLOCKED,
                                     note=f"dependency failed: {', '.join(failed)}")
                     results[job.id] = res
