@@ -124,7 +124,8 @@ After the 0.7 line:
 |---|---|
 | 0.8 | Scheduled runs, multi-project support, remote agents over SSH |
 | 0.9 | Plugin system, trend dashboard, inline pull request annotations (Checks API) |
-| Open | macOS for real, editing coverage minimums and baselines in the TUI |
+| 1.0 | macOS, developed and tested for real |
+| Open | Editing coverage minimums and baselines in the TUI |
 
 Run cleanup, deployment locking and ssh-agent signing were planned for these versions and are done in 0.7.0.
 

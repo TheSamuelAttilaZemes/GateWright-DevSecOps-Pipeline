@@ -28,6 +28,17 @@ Some things exist on one system only. Their tests are not collected elsewhere, a
 | Linux | the installer in `busybox sh` |
 | computers that can run Linux containers | `test_docker.py`. GitHub's Windows and macOS machines can't, so CI sets `GATEWRIGHT_NO_CONTAINERS=1` there. Never set it on your own computer. |
 
+So nothing is missed as long as both systems run. Before a merge to `main`, run the container tests on Windows by hand, because no CI does it:
+
+```bash
+pytest -v tests/test_docker.py         # Windows with Docker Desktop, and Linux
+pytest -v -m windows_api               # Windows only
+pytest -v -k busybox                   # Linux only
+```
+
+For 0.7.5 (2026-12-22): 10 container tests passed on Windows 11 and on Ubuntu, 11 tests on Windows only, 1 on Linux only; the
+other 1088 tests are the same on both systems.
+
 Faster, on several processes (pytest-xdist; use about half of your CPUs, some tests measure time):
 
 ```bash

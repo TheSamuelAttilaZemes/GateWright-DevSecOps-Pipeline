@@ -41,8 +41,8 @@ setups, **Low** = cosmetic, rare, or a missing convenience.
 ## Not verified on real systems
 
 ### T1. macOS has only run in tests
-**Severity: Medium** · The test suite passed on a GitHub-hosted macOS runner (0.7.1). macOS is not part of CI, so newer changes
-may break it unnoticed. The installer, the TUI and the file dialog have
+**Severity: Medium** · The test suite passed on a GitHub-hosted macOS runner (0.7.1). Work on macOS
+is planned for version 1.0. Until then it is not part of CI, and newer changes may break it unnoticed. The installer, the TUI and the file dialog have
 not been used on a Mac. Windows is tested on one Windows 11 machine and in CI: [windows.md](windows.md).
 
 ### T2. GitHub is only partly tested for real

@@ -27,8 +27,9 @@ $ gatewright run
 ```
 
 > **Status: 0.7 (beta).** Tested for real on nine Linux distributions and one Windows 11 machine, and with real GitHub,
-> Gitea, Forgejo and GitLab. On macOS the test suite passed for 0.7.1 (a GitHub-hosted
-> runner); nobody has used it there yet, and it is not part of CI.
+> Gitea, Forgejo and GitLab. The whole test suite runs on Linux and Windows, and [no test is skipped](docs/testing.md#no-test-is-skipped).
+> **macOS** is planned for version 1.0: the test suite passed there for 0.7.1, but newer versions are not tested on it.
+> `main` can be ahead of the version on PyPI: the [changelog](CHANGELOG.md) says what is released.
 > See the [known issues map](docs/known-issues.md) before relying on it.
 
 ## Contents
