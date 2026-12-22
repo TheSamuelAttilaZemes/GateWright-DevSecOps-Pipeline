@@ -375,10 +375,16 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
+def _docker() -> str:
+    """The docker of this computer, with its full path. A bare name would be looked up in the job's PATH, where the
+    project's own `.venv` comes first, and on Windows in the system folders before the PATH."""
+    return shutil.which("docker") or "docker"
+
+
 def _terminate(proc: subprocess.Popen | None, container: str | None) -> None:
     if container and shutil.which("docker"):
         try:
-            subprocess.run(["docker", "kill", container], capture_output=True, check=False, timeout=15)  # nosec
+            subprocess.run([_docker(), "kill", container], capture_output=True, check=False, timeout=15)  # nosec
         except (OSError, subprocess.SubprocessError):
             pass   # a hung docker CLI must never crash the scheduler or the watchdog
     if proc is None or proc.poll() is not None:
@@ -466,7 +472,7 @@ def container_engine() -> str:
     for fmt, word, engine in (("{{.Host.Security.Rootless}}", "true", "podman"),
                               ("{{.SecurityOptions}}", "name=rootless", "rootless")):
         try:
-            out = subprocess.run(["docker", "info", "--format", fmt], capture_output=True, encoding="utf-8", errors="replace",  # nosec B603 B607
+            out = subprocess.run([_docker(), "info", "--format", fmt], capture_output=True, encoding="utf-8", errors="replace",  # nosec B603 B607
                                  timeout=15, check=False)
         except (OSError, subprocess.SubprocessError):
             break
@@ -487,7 +493,7 @@ def _docker_argv(job: Job, root: str, run_id: str, out_dir: str, secret_names: l
     else:   # the watcher runs checkouts, but keeps run folders in the home project
         out = CONTAINER_OUT
         mounts += ["-v", f"{out_dir}:{CONTAINER_OUT}"]
-    argv = ["docker", "run", "--rm", "--name", name,
+    argv = [_docker(), "run", "--rm", "--name", name,
             "--cpus", str(job.cpu), "--memory", str(job.mem),
             *mounts, "-w", CONTAINER_ROOT, "-e", f"GATEWRIGHT_OUT={out}",
             "-e", f"GATEWRIGHT_RUN_ID={run_id}", "-e", f"GATEWRIGHT_JOB={job.id}", "-e", f"GATEWRIGHT_GATE={job.gate}"]

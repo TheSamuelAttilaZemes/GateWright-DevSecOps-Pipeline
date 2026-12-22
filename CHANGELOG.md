@@ -44,6 +44,8 @@ A bug hunt through the whole source found the following. Every one has a test th
   `$GATEWRIGHT_OUT` went into the artifact without masking.
 - **GitLab webhooks:** whoever edited a merge request counted as its author. With `auto-trusted`, an edit by a trusted person ran
   somebody else's code at once, with secrets.
+- **A project could replace `docker`:** container jobs looked for it in the project's own `.venv` first (Linux, macOS), so a commit could leave the
+  container. On Windows, a `docker.exe` in the system folder was started instead of the one in the `PATH`.
 - A job's own `checksums.sha256` or `signature.json` was not covered by the artifact's checksums.
 - Characters that no file can hold in a tool's report ended the run before it was recorded.
 

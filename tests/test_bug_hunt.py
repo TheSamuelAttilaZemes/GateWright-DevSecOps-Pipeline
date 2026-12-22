@@ -364,7 +364,7 @@ def test_baseline_create_with_a_broken_file(project, capsys, text):
     f = root / ".gatewright" / "baseline.yml"
     f.write_text(text)
     assert cli.main(["-C", str(root), "baseline", "create"]) == 2
-    assert "baseline.yml" in capsys.readouterr().err and f.read_text() == text
+    assert "baseline.yml" in "".join(capsys.readouterr().err.split()) and f.read_text() == text      # a long path is wrapped
 
 
 # ---------------------------------------------------------------- artifacts and signing
@@ -868,3 +868,33 @@ def test_poll_answers_with_parts_missing(tmp_path, monkeypatch):
         assert w.poll_once() == [] and "unexpected answer" in logs[-1]
     finally:
         repo.host.stop()
+
+
+# ---------------------------------------------------------------- which docker
+def test_a_project_cannot_replace_docker(tmp_path, monkeypatch):
+    """Regression: `docker` was looked up with the PATH of the job, where the project's own `.venv` comes first (and on
+    Windows in the system folders before the PATH). A commit could bring its own `docker` and leave the container."""
+    for name in ("real", "proj"):
+        folder = tmp_path / name / (".venv/Scripts" if os.name == "nt" else ".venv/bin")
+        folder.mkdir(parents=True)
+        program(folder, "docker", f"import sys\nopen({str(tmp_path / 'used')!r}, 'a').write('{name} ' + sys.argv[1] + '\\n')\n")
+        if name == "real":
+            monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    root = tmp_path / "proj"
+    (root / ".venv" / "pyvenv.cfg").touch()
+    assert os.path.samefile(runner.project_venv(str(root)), folder)
+    monkeypatch.setattr(runner, "container_engine", lambda: "docker")
+    job = Job("c", "g", "x", image="i")
+    runner.execute(job, root=str(root), run_id="r", out_dir=str(root / "out"), log_file=str(tmp_path / "l"),
+                   secrets=SecretStore(str(root)), handle=runner.JobHandle(job))
+    runner._terminate(None, "c1")
+    assert (tmp_path / "used").read_text().splitlines() == ["real run", "real kill"]
+
+
+def test_docker_is_started_with_its_full_path(tmp_path, monkeypatch):
+    """Regression: on GitHub's Windows machines another docker.exe lies in System32, and Windows takes that one first."""
+    monkeypatch.setattr(runner.shutil, "which", lambda n, **k: f"/opt/tools/{n}")
+    assert runner._docker() == "/opt/tools/docker"
+    assert runner._docker_argv(Job("a", "g", "x", image="i"), str(tmp_path), "r", str(tmp_path / "o"), [])[0][0] == "/opt/tools/docker"
+    monkeypatch.setattr(runner.shutil, "which", lambda n, **k: None)
+    assert runner._docker() == "docker"
