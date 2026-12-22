@@ -69,7 +69,7 @@ def _gpus() -> list[dict]:
     try:
         out = subprocess.run(  # nosec B603 - fixed argv, no shell
             [exe, "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5, check=False,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=False,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return []

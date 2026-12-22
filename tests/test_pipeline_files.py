@@ -2,6 +2,7 @@
 """Your own pipeline files (0.7.4): `-f/--file`, .gatewright/pipelines/, `include:`, $GATEWRIGHT_PIPELINE."""
 
 import asyncio
+import os
 import sqlite3
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from gatewright.pipeline_files import PipelineFileError, find, named
 from gatewright.runner import job_environ
 from gatewright.tui import GatewrightApp
 
-from .conftest import BASIC_PIPELINE, posix_only
+from .conftest import BASIC_PIPELINE, link_to
 
 UAT = """\
 name: uat
@@ -138,11 +139,15 @@ def test_include_has_a_limit(shop, monkeypatch):
         load_pipeline(shop, ".gatewright/pipelines/uat.yml")
 
 
-@posix_only
 def test_include_does_not_follow_a_link_out(shop, tmp_path_factory):
     secret = write(tmp_path_factory.mktemp("private"), "x.yml", "id: x\ngate: test\nrun: echo x\n")
-    (shop / ".gatewright/shared/link.yml").symlink_to(secret)
-    with pytest.raises(ConfigError, match="link.yml is a link out of the project"):
+    if os.name == "nt":                 # a link to the folder, see conftest.link_to
+        link_to(shop / ".gatewright/shared/linked", secret)
+        uat = shop / ".gatewright/pipelines/uat.yml"
+        uat.write_text(uat.read_text(encoding="utf-8").replace("../shared/*.yml", "../shared/**/*.yml"), encoding="utf-8")
+    else:
+        link_to(shop / ".gatewright/shared/x.yml", secret)
+    with pytest.raises(ConfigError, match="x.yml is a link out of the project"):
         load_pipeline(shop, ".gatewright/pipelines/uat.yml")
 
 

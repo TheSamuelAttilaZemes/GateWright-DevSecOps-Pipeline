@@ -68,7 +68,9 @@ TOOL_PACKAGES: dict[str, dict[str, str]] = {
               "macos": "pango"},
 }
 
-PIP_TOOLS = {"ruff", "bandit", "pytest", "mypy", "coverage", "pip-audit", "semgrep", "checkov", "yamllint"}
+PIP_TOOLS = {"ruff", "bandit", "pytest", "mypy", "coverage", "pip-audit", "semgrep", "checkov", "yamllint", "vulture",
+             "codespell", "deptry", "pip-licenses", "build", "twine", "mkdocs", "shellcheck", "actionlint"}
+PIP_NAMES = {"shellcheck": "shellcheck-py", "actionlint": "actionlint-py", "pyproject-build": "build"}   # where they differ
 
 
 @dataclass
@@ -158,7 +160,8 @@ def detect(os_release_path: str | None = None, which=shutil.which) -> OSInfo:
 
 def install_hint(tool: str, info: OSInfo, fallback: str = "") -> str:
     """Install command for `tool` on this OS, or the fallback text."""
-    if tool in PIP_TOOLS:
+    if tool in PIP_TOOLS or tool in PIP_NAMES:
+        tool = PIP_NAMES.get(tool, tool)
         import sys
         if sys.prefix != sys.base_prefix:  # Gatewright runs in its own venv: install the tool next to it
             return f"{sys.executable} -m pip install {tool}"

@@ -16,6 +16,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -28,6 +29,21 @@ from .winsupport import long_path
 # Files that are created after checksums.sha256 and therefore not listed in it:
 # the checksum file itself and its signature (the signature covers the checksums).
 UNLISTED = {"checksums.sha256", "checksums.sha256.sig", "signature.json"}
+
+
+def _line(digest: str, name: str) -> str:
+    """One line of checksums.sha256. Like sha256sum: a line that starts with a backslash has an escaped name."""
+    safe = name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+    return f"{'' if safe == name else chr(92)}{digest}  {safe}"
+
+
+def _parse(line: str) -> tuple[str, str]:
+    """(digest, name) of a line; the name is empty if there is none."""
+    digest, _, name = line.partition("  ")
+    if digest.startswith("\\"):
+        digest = digest[1:]
+        name = re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r"}.get(m[1], m[1]), name)
+    return digest, name
 
 
 def sha256_file(path: Path) -> str:
@@ -68,8 +84,8 @@ def restore(source: Path, run_dir: Path, job_id: str) -> bool:
     source, run_dir = long_path(source), long_path(run_dir)
     out, log = f"out/{job_id}/", f"logs/{job_id}.log"
     try:
-        lines = (source / "checksums.sha256").read_text(encoding="utf-8").splitlines()
-        for digest, _, rel in (line.partition("  ") for line in lines):
+        lines = (source / "checksums.sha256").read_text(encoding="utf-8", errors="surrogateescape").split("\n")
+        for digest, rel in map(_parse, lines):
             if rel != log and not rel.startswith(out):
                 continue
             if ".." in rel.split("/"):
@@ -79,7 +95,7 @@ def restore(source: Path, run_dir: Path, job_id: str) -> bool:
             shutil.copy2(source / rel, target)
             if sha256_file(target) != digest:
                 raise OSError(f"{rel} was changed")
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         shutil.rmtree(run_dir / "out" / job_id, ignore_errors=True)
         return False
     return True
@@ -98,10 +114,11 @@ def write_checksums(run_dir: Path) -> Path:
     lines = []
     run_dir = long_path(run_dir)
     for p in sorted(run_dir.rglob("*")):
-        if p.is_file() and p.name != "checksums.sha256":
-            lines.append(f"{sha256_file(p)}  {p.relative_to(run_dir).as_posix()}")
+        rel = p.relative_to(run_dir).as_posix()
+        if p.is_file() and rel != "checksums.sha256":        # a job's own file of that name is listed
+            lines.append(_line(sha256_file(p), rel))
     out = run_dir / "checksums.sha256"
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape")   # Linux: a name can be any bytes
     return out
 
 
@@ -113,11 +130,11 @@ def verify(run_dir: Path) -> list[str]:
         return ["checksums.sha256 is missing"]
     problems = []
     listed = set()
-    for n, line in enumerate(cs.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+    for n, line in enumerate(cs.read_text(encoding="utf-8", errors="surrogateescape").split("\n"), 1):
         if not line.strip():
             continue
-        digest, sep, rel = line.partition("  ")
-        if not sep or len(digest) != 64 or not rel:
+        digest, rel = _parse(line)
+        if len(digest) != 64 or not rel:
             problems.append(f"checksums.sha256 line {n} is malformed")
             continue
         if rel.startswith("/") or ".." in Path(rel).parts:
@@ -130,8 +147,9 @@ def verify(run_dir: Path) -> list[str]:
         elif sha256_file(p) != digest:
             problems.append(f"modified: {rel}")
     for p in run_dir.rglob("*"):
-        if p.is_file() and p.name not in UNLISTED and p.relative_to(run_dir).as_posix() not in listed:
-            problems.append(f"unexpected file: {p.relative_to(run_dir).as_posix()}")
+        rel = p.relative_to(run_dir).as_posix()
+        if p.is_file() and rel not in UNLISTED and rel not in listed:
+            problems.append(f"unexpected file: {rel}")
     return problems
 
 

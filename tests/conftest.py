@@ -29,13 +29,59 @@ PY = _job_python(sys.executable)
 
 # Many tests write job commands in POSIX shell syntax (sleep, cat, test -f, $VAR, `;`).
 # On Windows Gatewright runs those through Git Bash when it is installed; without it they
-# would fail for reasons that have nothing to do with Gatewright, so they are skipped.
+# would fail for reasons that have nothing to do with Gatewright: the message says to install it.
 from gatewright.runner import _windows_bash  # noqa: E402
 
 HAS_POSIX_SHELL = os.name != "nt" or bool(_windows_bash())
 needs_posix_shell = pytest.mark.skipif(
     not HAS_POSIX_SHELL, reason="needs a POSIX shell for job commands: install Git for Windows (Git Bash)")
-posix_only = pytest.mark.skipif(os.name == "nt", reason="tests Linux/macOS-only behaviour")
+
+
+# ---------------------------------------------------------------- no test is skipped (docs/testing.md)
+def pytest_collection_modifyitems(config, items):
+    """A test of the Windows API can't exist on Linux, so it isn't collected there; Windows runs it."""
+    if os.environ.get("GATEWRIGHT_NO_CONTAINERS"):
+        items[:] = [i for i in items if i.path.name != "test_docker.py"]
+    if os.name != "nt":
+        items[:] = [i for i in items if not i.get_closest_marker("windows_api")]
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A skipped test proves nothing, so it is a failure that says what is missing."""
+    report = yield
+    if report.skipped and not hasattr(report, "wasxfail"):
+        why = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+        report.outcome = "failed"
+        report.longrepr = f"{item.nodeid}\nNo test may be skipped ({why}). Install what is missing, see docs/testing.md."
+    return report
+
+
+def program(folder: Path, name: str, code: str) -> None:
+    """A real program written in Python. On Windows it is an .exe, because subprocess doesn't find anything else."""
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+        source = folder / "source"
+        source.mkdir()
+        (source / f"{name}.py").write_text("#!python\n" + code, encoding="utf-8")
+        maker = ScriptMaker(str(source), str(folder), add_launchers=True)
+        maker.executable, maker.variants = sys.executable, {""}
+        maker.make(f"{name}.py")
+        assert (folder / f"{name}.exe").exists(), list(folder.iterdir())
+    else:
+        (folder / name).write_text(f"#!{sys.executable}\n{code}", encoding="utf-8")
+        (folder / name).chmod(0o755)
+
+
+def link_to(link: Path, target: Path) -> Path:
+    """A link in the project to `target` somewhere else, as a user or an attacker can make one. Returns the path that
+    reaches the target. Windows only lets administrators make links to files, but anybody can make one to a folder."""
+    if os.name != "nt":
+        link.symlink_to(target)
+        return link
+    import _winapi
+    _winapi.CreateJunction(str(target.parent), str(link))
+    return link / target.name
 
 
 def make_project(root: Path, pipeline: str, jobs: str, files: dict[str, str] | None = None,

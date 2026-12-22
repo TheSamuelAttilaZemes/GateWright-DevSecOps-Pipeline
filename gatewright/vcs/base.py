@@ -9,6 +9,7 @@ from typing import cast
 import fnmatch
 import hashlib
 import hmac
+import http.client
 import json
 import time
 import urllib.error
@@ -80,7 +81,8 @@ class VCSEvent:
         # Anyone who can open a pull request chooses its title and branch name. They are shown in the terminal
         # (queue, TUI, watcher log), so nothing a terminal would act on may stay in them (escape sequences can
         # write to the clipboard or change the window title). Real branch names never contain such characters.
-        self.ref, self.author, self.title, self.url = plain(self.ref), plain(self.author), plain(self.title), plain(self.url)
+        self.ref, self.author, self.title, self.url = (
+            plain(text or "") for text in (self.ref, self.author, self.title, self.url))
 
     @property
     def key(self) -> str:
@@ -227,12 +229,17 @@ class VCSProvider(ABC):
         return self.cfg.clone_url or self.default_clone_url()
 
 
+def same_text(header: str, wanted: str) -> bool:
+    """Constant-time comparison of a request header with the expected text (http.server reads headers as Latin-1)."""
+    return hmac.compare_digest(header.encode("latin-1", "replace"), wanted.encode())
+
+
 def verify_hmac_sha256(secret: str, body: bytes, signature: str, prefix: str = "") -> bool:
     """Constant-time check of a hex HMAC-SHA256 signature (optionally prefixed, e.g. 'sha256=')."""
     if not secret or not signature:
         return False
     expected = prefix + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature.strip())
+    return same_text(signature.strip(), expected)
 
 
 class Http:
@@ -272,7 +279,10 @@ class Http:
         except urllib.error.URLError as e:
             raise VCSError(f"Could not reach the {self.host_name} API at {url}: {e.reason}. "
                            "Check `vcs.api_url`, your network and proxy settings.") from None
-        except (TimeoutError, OSError) as e:
+        except ValueError:
+            raise VCSError(f"The answer of {url} is not JSON, so that is not the {self.host_name} API (a login page?). "
+                           "Check `vcs.api_url` and your proxy settings.") from None
+        except (TimeoutError, OSError, http.client.HTTPException) as e:
             raise VCSError(f"The {self.host_name} API at {url} did not answer ({e}).") from None
 
     def _explain(self, code: int, method: str, url: str, body: bytes) -> str:

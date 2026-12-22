@@ -35,14 +35,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, cast
 
-from . import artifacts, cleanup, history as hist, policy as pol, reports
+from . import artifacts, cleanup, history as hist, policy as pol, packs, reports
 from .baseline import Baseline
 from .cache import Cache
 from .graph import levels, with_dependencies
 from .hardware import detect, make_budget, pick_profile
 from .models import (BLOCKED, CACHED, CANCELLED, ERROR, FAILED, PASSED, REUSED, SKIPPED, WARN, GateResult, Job,
                      JobResult, Pipeline, PolicyRule, RunResult, fmt_bytes)
-from .runner import JobHandle, execute, mask_output_files, tool_version
+from .runner import NOT_INSTALLED, JobHandle, execute, mask_output_files, tool_version
 from .scheduler import Scheduler
 from .secrets import SecretStore
 
@@ -63,11 +63,17 @@ class Selection:
     mode_override: str | None = None      # force every gate to enforced/advisory
     reports: list[str] = field(default_factory=lambda: ["md", "html", "sarif", "junit"])
     coverage: dict[str, float] = field(default_factory=dict)   # --coverage: {"": run minimum, "<gate>": gate minimum}
+    tests: list[str] | None = None        # ids from the test library (packs.py); on their own, or with the rest
+
+    @property
+    def only_tests(self) -> bool:
+        """Nothing but tests was chosen, so nothing else runs."""
+        return bool(self.tests) and not (self.gates or self.categories or self.jobs)
 
     def to_dict(self) -> dict:
         return {"gates": self.gates, "categories": self.categories, "jobs": self.jobs,
                 "use_cache": self.use_cache, "mode_override": self.mode_override, "reports": self.reports,
-                "coverage": self.coverage}
+                "coverage": self.coverage, "tests": self.tests}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Selection":
@@ -166,11 +172,12 @@ class Engine:
         """(gate-level, run-level): did the selection leave out part of the pipeline? Then a coverage
         minimum without a measurement is skipped instead of failed (e.g. `-j lint`, a pre-push hook
         that runs only the commit gate)."""
-        within = bool(sel.jobs or sel.categories)
+        within = bool(sel.jobs or sel.categories or sel.only_tests)
         return within, within or set(gates) != {g.id for g in self.p.gates if g.enabled}
 
     def _selected_jobs(self, sel: Selection, gates: list[str]) -> list[Job]:
-        jobs = [j for j in self.p.jobs if j.gate in gates]
+        self.p.extra = packs.jobs_for(self.p, sel.tests)
+        jobs = [] if sel.only_tests else [j for j in self.p.jobs if j.gate in gates]
         if sel.jobs:
             unknown = [j for j in sel.jobs if not self.p.job(j)]
             if unknown:
@@ -185,6 +192,10 @@ class Engine:
             keep = {j.id for j in jobs if j.category in sel.categories}
             keep = with_dependencies(keep, jobs)
             jobs = [j for j in jobs if j.id in keep]
+        if sel.tests:
+            own = {j.id for t in sel.tests if (j := packs.own_job(self.p, t))}
+            ids = {j.id for j in jobs} | with_dependencies(own, self.p.jobs)
+            jobs = [j for j in self.p.jobs if j.id in ids] + self.p.extra
         return jobs
 
     def _mode(self, gid: str, sel: Selection) -> str:
@@ -203,13 +214,13 @@ class Engine:
         jobs = self._selected_jobs(sel, gates)
         rules = self.rules(sel)
         gate_ids = [g for g in [gg.id for gg in self.p.gates] if any(j.gate == g for j in jobs)]
-        commit, _, _ = git_info(self.root)
+        commit, _, dirty = git_info(self.root)
         warnings = [*self.p.warnings, *self._coverage_warnings(rules, gates, jobs)]
         complete = {g for g in gate_ids if not self._left_out(g, jobs)}
         planned = []
         for gid in gate_ids:
             gj = [j for j in jobs if j.gate == gid]
-            reason = self._requires_problem(gid, complete, commit)
+            reason = self._requires_problem(gid, complete, commit, dirty)
             planned.append(PlannedGate(gid, self._mode(gid, sel), levels(gj), reason,
                                        self._coverage_min(rules, gid)))
             for j in gj:
@@ -245,24 +256,27 @@ class Engine:
         return out
 
     def _left_out(self, gid: str, jobs: list[Job]) -> str:
-        """Which part of a gate the selection leaves out ("" if it is complete)."""
-        every, chosen = self.p.jobs_in(gid), sum(1 for j in jobs if j.gate == gid)
+        """Which part of a gate the selection leaves out ("" if it is complete). Library tests are no part of it."""
+        every, chosen = self.p.jobs_in(gid), sum(1 for j in jobs if j.gate == gid and j not in self.p.extra)
+        if not every:
+            return "it only ran tests from the library, which are not in the pipeline"
         return f"only {chosen} of its {len(every)} jobs were selected" if chosen < len(every) else ""
 
-    def _requires_problem(self, gid: str, passed_now: set[str], commit: str) -> str:
+    def _requires_problem(self, gid: str, passed_now: set[str], commit: str, dirty: bool) -> str:
         """Why `gid` may not run yet. `passed_now`: gates that passed completely in this run (dry run: that will run)."""
         g = self.p.gate(gid)
         assert g is not None   # only ids from the pipeline get here
-        missing = []
+        missing, unproven = [], False
         for req in g.requires:
             if req in passed_now:
                 continue
-            if not commit or not self.history.gate_passed(req, commit, self.p.file):
+            if not commit or not self.history.gate_passed(req, commit, self.p.file, dirty):
                 missing.append(req)
+                unproven |= bool(commit and self.history.gate_passed(req, commit, self.p.file, True))
         if missing:
             return (f"gate `{gid}` requires gate(s) {', '.join(missing)} to have passed for this commit"
                     f"{' (' + commit[:8] + ')' if commit else ''} with all of their jobs; run them first or include "
-                    "them in this run")
+                    "them in this run" + (" (they only passed with uncommitted changes)" if unproven else ""))
         return ""
 
     # ------------------------------------------------------------------ run
@@ -306,7 +320,9 @@ class Engine:
                 run.warnings.append(f"resuming run {resume_from.run_id} made on commit {resume_from.commit[:8]}, "
                                     f"but HEAD is now {commit[:8]}; passed jobs are reused, so gates "
                                     "with reused jobs don't count for `requires` and `promote`")
-            reuse = {j.job_id: j for j in resume_from.all_jobs() if j.status in (PASSED, WARN, CACHED, REUSED)}
+            # a result with accepted findings is looked at again: they may not be accepted any more
+            reuse = {j.job_id: j for j in resume_from.all_jobs() if j.status in (PASSED, WARN, CACHED, REUSED)
+                     and not any(e.suppressed for e in j.errors)}
 
         gate_partial, run_partial = self._partial(sel, gates)
         gate_ids = [g.id for g in self.p.gates if any(j.gate == g.id for j in jobs)]
@@ -321,7 +337,7 @@ class Engine:
             gres = GateResult(gate=gid, mode=self._mode(gid, sel))
             g_t0 = time.monotonic()
             self.on_event("gate_start", {"gate": gid, "mode": gres.mode, "jobs": [j.id for j in gjobs]})
-            req = self._requires_problem(gid, passed, commit)
+            req = self._requires_problem(gid, passed, commit, dirty)
             if req and gres.mode == "advisory":
                 run.warnings.append(req)
                 req = ""
@@ -352,7 +368,7 @@ class Engine:
                         return r
                 key = ""
                 if sel.use_cache and job.cache and not job.image:
-                    key = cache.key(job, tool_version(job.tool_name, self.root))
+                    key = cache.key(job, tool_version(job.tool_name, self.root), baseline.active())
                     hit = cache.get(job, key)
                     if hit and restored(hit):
                         cache.put(job, key, hit)     # now with the files of this run: the old one may be cleaned up
@@ -378,7 +394,7 @@ class Engine:
             # a cancelled gate gets no policy verdict: it is "cancelled", not failed for missing coverage
             gres.policy = [] if self.stop.is_set() else pol.evaluate(rules, gres.jobs, gid, gate_partial)
             gres.status = self._gate_status(gres)
-            gres.partial = self._left_out(gid, jobs) or self._old_results(gres, resume_from, commit)
+            gres.partial = self._left_out(gid, jobs) or self._old_results(gres, resume_from, run)
             if gres.status in (PASSED, WARN) and not gres.partial:
                 passed.add(gid)
             gres.duration = round(time.monotonic() - g_t0, 2)
@@ -393,6 +409,10 @@ class Engine:
                                 f"({s.reason}); the finding is active again")
         run.tool_versions = {job.tool_name: j.tool_version for j in run.all_jobs()
                              if j.tool_version and (job := self.p.job(j.job_id))}
+        for r in run.all_jobs():
+            if r.status == SKIPPED and r.note.startswith(NOT_INSTALLED) and (job := self.p.job(r.job_id)):
+                run.warnings.append(f"`{r.job_id}` was not checked: `{job.tool_name}` is not installed (`gatewright doctor` "
+                                    "shows how to install it)")
         run.status = self._run_status(run)
         if not jobs:
             run.status = SKIPPED
@@ -413,11 +433,13 @@ class Engine:
         return run
 
     @staticmethod
-    def _old_results(g: GateResult, resumed: RunResult | None, commit: str) -> str:
+    def _old_results(g: GateResult, resumed: RunResult | None, now: RunResult) -> str:
         """Why reused results of a gate say nothing about this commit ("" if they do)."""
         if not resumed or not any(j.status == REUSED for j in g.jobs):
             return ""
-        if resumed.commit != commit:
+        if resumed.dirty and not now.dirty:
+            return "it reuses results from a run with uncommitted changes"
+        if resumed.commit != now.commit:
             return f"it reuses results from commit {resumed.commit[:8] or 'n/a'}"
         before = next((o.partial for o in resumed.gates if o.gate == g.gate), "")
         return before if before.startswith("it reuses") else ""

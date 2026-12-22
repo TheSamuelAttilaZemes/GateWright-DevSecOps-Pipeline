@@ -9,7 +9,7 @@ thread and are forwarded to the UI thread with `call_from_thread`, then
 handled in `_handle_event`, which updates the job table and the log.
 Never touch widgets from the worker thread directly.
 
-Keys:  o open a local build (tui_open.py) · r run · d dry run · f re-run failed · x cancel · c cache on/off
+Keys:  o open a local build (tui_open.py) · t tests from the library (tui_tests.py) · r run · d dry run · f re-run failed · x cancel · c cache on/off
        m mode override · e errors tab · l log tab · p report tab · q quit
 
 To add a key: add a `Binding` to BINDINGS and an `action_<name>` method.
@@ -17,7 +17,7 @@ To add a key: add a `Binding` to BINDINGS and an `action_<name>` method.
 
 from __future__ import annotations
 
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import functools
 import sqlite3
@@ -35,6 +35,8 @@ from textual.widgets import (DataTable, Footer, Header, Label, Markdown, RichLog
                              TabbedContent, TabPane)
 from textual.widgets.selection_list import Selection as SLItem
 
+from . import packs
+from .config import ConfigError, load_pipeline
 from .engine import Engine, Selection
 from .hardware import detect, live_usage, make_budget, pick_profile
 from .history import History
@@ -42,6 +44,7 @@ from .models import ERROR, FAILED, JobResult, Pipeline, RunResult, fmt_bytes, pl
 from .render import STYLE, error_panel, status_text
 from .runner import describe_command, tool_available
 from .tui_open import OpenBuild
+from .tui_tests import ChooseTests, Choice
 
 
 def _bar(pct: float, width: int = 18) -> Text:
@@ -98,6 +101,7 @@ class GatewrightApp(App):
     BINDINGS = [
         Binding("r", "run", "Run"),
         Binding("o", "open_build", "Open build"),
+        Binding("t", "tests", "Tests"),
         Binding("d", "dry_run", "Dry run"),
         Binding("f", "rerun_failed", "Re-run failed"),
         Binding("x", "cancel", "Cancel"),
@@ -126,6 +130,8 @@ class GatewrightApp(App):
         self.use_cache = True
         self.mode_override: str | None = None
         self.selected_job: str | None = None
+        self.tests: list[str] = []       # from the library, to run with the ticked gates (or alone, if none is ticked)
+        self.preset = ""                 # a preset replaces the whole selection
         self._use(pipeline or _nothing(), data_root, trusted)
 
     def _use(self, pipeline: Pipeline, data_root: str | None = None, trusted: bool = True) -> None:
@@ -146,7 +152,7 @@ class GatewrightApp(App):
             with Vertical(id="side"):
                 yield Label("GATES (space to toggle)")
                 yield SelectionList[str](
-                    *[SLItem(f"{g.id}  [{g.mode}]", g.id, g.enabled) for g in self.p.gates], id="gates")
+                    *[SLItem(Text(f"{g.id}  [{g.mode}]"), g.id, g.enabled) for g in self.p.gates], id="gates")
                 yield Label("CATEGORIES")
                 yield SelectionList[str](*_category_items(self.p), id="cats")
                 yield Label("MACHINE")
@@ -225,20 +231,64 @@ class GatewrightApp(App):
             self.notify(escape(f"It can't be opened: {e}"), severity="error", timeout=10)
             return
         finally:
-            self.use_cache, self.mode_override, self.selected_job = True, None, None
-            gates = self.query_one("#gates", SelectionList)
-            gates.clear_options()
-            gates.add_options([SLItem(f"{g.id}  [{g.mode}]", g.id, g.enabled) for g in self.p.gates])
-            cats = self.query_one("#cats", SelectionList)
-            cats.clear_options()
-            cats.add_options(_category_items(self.p))
-            self.query_one("#logview", RichLog).clear()
-            self.query_one("#report-md", Markdown).update("_Not run yet._")
-            self._show_errors(None)
-            self._show_subject()
-            self._refresh_queue()
+            self.use_cache, self.mode_override = True, None
+            self._reset()
         self.action_tab("errors")
         self.notify(escape(f"{self.p.name}: {note}. Press r to run, d for a dry run."), timeout=8)
+
+    def _reset(self) -> None:
+        """Show the pipeline that was just opened (or changed) from the start."""
+        self.selected_job, self.tests, self.preset = None, [], ""
+        gates = self.query_one("#gates", SelectionList)
+        gates.clear_options()
+        gates.add_options([SLItem(Text(f"{g.id}  [{g.mode}]"), g.id, g.enabled) for g in self.p.gates])
+        cats = self.query_one("#cats", SelectionList)
+        cats.clear_options()
+        cats.add_options(_category_items(self.p))
+        self.query_one("#logview", RichLog).clear()
+        self.query_one("#report-md", Markdown).update("_Not run yet._")
+        self._show_errors(None)
+        self._show_subject()
+        self._refresh_queue()
+
+    # ---------------------------------------------------------------- the test library
+    def action_tests(self) -> None:
+        """`t`: pick tests from the library, or a preset."""
+        if self.running:
+            self.notify("Wait for the run to finish, or cancel it with x.", severity="warning")
+        elif not self.p.gates:
+            self.notify("Open something to test first (o).", severity="warning")
+        else:
+            self.push_screen(ChooseTests(self.p, self.tests, self.p is self.project and not self.p.file), self._tests_chosen)
+
+    def _tests_chosen(self, choice: Choice | None) -> None:
+        if choice is None:
+            return
+        if choice.add:
+            self._add_tests(choice.tests)
+            return
+        self.tests, self.preset = choice.tests, choice.preset
+        self._update_status()
+
+    def _add_tests(self, tests: list[str]) -> None:
+        new = [t for t in tests if not packs.own_job(self.p, t)]
+        try:
+            packs.add(self.p, new)
+            pipeline = load_pipeline(self.p.root)
+        except (ValueError, ConfigError) as e:
+            self.notify(escape(str(e)), severity="error", timeout=10)
+            return
+        self.project = pipeline
+        self._use(pipeline)
+        self._reset()
+        self.notify(f"Added to the project: {', '.join(new) or 'nothing new'}", timeout=8)
+
+    @on(SelectionList.SelectedChanged, "#gates")
+    @on(SelectionList.SelectedChanged, "#cats")
+    def _ticked(self) -> None:
+        if self.preset:          # the boxes would have no effect
+            self.preset = ""
+            self._update_status()
 
     def _show_pending(self) -> None:
         """Open on the Queue tab when commits wait for approval, the oldest one highlighted."""
@@ -257,7 +307,13 @@ class GatewrightApp(App):
         gates = list(self.query_one("#gates", SelectionList).selected)
         cats = list(self.query_one("#cats", SelectionList).selected)
         every = len(cats) >= len(self.p.categories)   # all ticked: no filter, so new jobs are never left out
-        return Selection(gates=gates or None, categories=None if every else cats,
+        what: dict[str, Any] = {"gates": gates or None, "categories": None if every else cats,
+                                             "tests": self.tests or None}
+        if self.preset:
+            what = packs.preset(self.p, self.preset)
+        elif self.tests and not gates:
+            what["categories"] = None                  # only the tests
+        return Selection(**what,
                          use_cache=self.use_cache, mode_override=self.mode_override,
                          reports=["md", "html", "pdf", "sarif", "junit"])
 
@@ -269,6 +325,10 @@ class GatewrightApp(App):
         t.append("   mode ", style="bold")
         t.append(self.mode_override or "per gate")
         t.append("\n")
+        if self.preset:
+            t.append(f"preset {plain(self.preset)}\n", style="cyan")
+        elif self.tests:
+            t.append(f"+ {len(self.tests)} test(s) from the library\n", style="cyan")
         if self.running:
             t.append("▶ running…", style="bold cyan")
         elif self.last_run:
@@ -484,9 +544,9 @@ class GatewrightApp(App):
         try:
             item = q.approve(item_id, "tui")
             extra = "" if item.trusted else " (untrusted: runs without secrets)"
-            self.notify(f"Approved #{item.id} {item.label}{extra}")
+            self.notify(escape(f"Approved #{item.id} {item.label}{extra}"))
         except ValueError as e:
-            self.notify(str(e), severity="error")
+            self.notify(escape(str(e)), severity="error")
         self._refresh_queue()
 
     def action_reject(self) -> None:
@@ -496,9 +556,9 @@ class GatewrightApp(App):
             return
         try:
             item = q.reject(item_id, "tui", "rejected in the terminal UI")
-            self.notify(f"Rejected #{item.id} {item.label}")
+            self.notify(escape(f"Rejected #{item.id} {item.label}"))
         except ValueError as e:
-            self.notify(str(e), severity="error")
+            self.notify(escape(str(e)), severity="error")
         self._refresh_queue()
 
     # ---------------------------------------------------------------- actions
@@ -525,14 +585,26 @@ class GatewrightApp(App):
             self.engine.stop.set()
             self.notify("Cancelling run…", severity="warning")
 
+    def _checked_selection(self) -> Selection | None:
+        """What the boxes say, or None (and a message) if that is nothing: for the engine it would mean everything."""
+        sel = self._selection()
+        if not (sel.gates or sel.tests or self.preset):
+            self.notify("Select at least one gate, or tests (t).", severity="error")
+        elif sel.categories == [] and not self.preset:
+            self.notify("Select at least one category.", severity="error")
+        else:
+            return sel
+        return None
+
     def action_dry_run(self) -> None:
         """`d`: show the plan in the Log tab."""
-        if self.running:
+        sel = None if self.running else self._checked_selection()
+        if sel is None:
             return
         try:
-            plan = self.engine.plan(self._selection())
+            plan = self.engine.plan(sel)
         except ValueError as e:
-            self.notify(str(e), severity="error")
+            self.notify(escape(str(e)), severity="error")
             return
         self.action_tab("log")
         self._write_log(f"DRY RUN · profile {plan.profile} · max {plan.budget['max_parallel']} parallel · "
@@ -567,9 +639,8 @@ class GatewrightApp(App):
         if self.running:
             self.notify("A run is already in progress.", severity="warning")
             return
-        sel = self._selection()
-        if not sel.gates:
-            self.notify("Select at least one gate.", severity="error")
+        sel = self._checked_selection()
+        if sel is None:
             return
         self.running = True
         self._update_status()

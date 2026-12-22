@@ -20,6 +20,7 @@ import fnmatch
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -57,6 +58,24 @@ class Suppression:
         return True
 
 
+def _entry(s: Any) -> Suppression | str:
+    """An entry of baseline.yml, or what is wrong with it. A wrong entry accepts nothing: it must not hide a finding for
+    longer than somebody meant it to."""
+    if not isinstance(s, dict):
+        return "must be a mapping (key: value)"
+    if not s.get("reason"):
+        return "a `reason` is required"
+    if not (s.get("fingerprint") or s.get("rule")):
+        return "needs `fingerprint` or `rule`"
+    exp = s.get("expires")
+    try:
+        day = exp if exp is None or type(exp) is date else date.fromisoformat(str(exp)[:10])      # a time is allowed after it
+    except ValueError:
+        return f"bad date {exp!r}, use YYYY-MM-DD"
+    text = {k: str(s[k]) for k in ("fingerprint", "rule", "file", "job") if s.get(k)}             # YAML reads 123 as a number
+    return Suppression(reason=str(s["reason"]), expires=day, owner=str(s.get("owner") or ""), **text)
+
+
 class Baseline:
     """All suppressions from .gatewright/baseline.yml. Invalid entries are skipped with a warning."""
     def __init__(self, root: str):
@@ -80,28 +99,15 @@ class Baseline:
                 self.warnings.append("baseline.yml: expected `suppressions:` with a list of entries; ignored")
             return
         for i, s in enumerate(entries):
-            if not isinstance(s, dict):
-                self.warnings.append(f"baseline.yml suppressions[{i}]: must be a mapping (key: value); entry ignored")
-                continue
-            if not s.get("reason"):
-                self.warnings.append(f"baseline.yml suppressions[{i}]: a `reason` is required; entry ignored")
-                continue
-            if not (s.get("fingerprint") or s.get("rule")):
-                self.warnings.append(f"baseline.yml suppressions[{i}]: needs `fingerprint` or `rule`; entry ignored")
-                continue
-            exp = s.get("expires")
-            if isinstance(exp, str):
-                try:
-                    exp = date.fromisoformat(exp)
-                except ValueError:
-                    self.warnings.append(f"baseline.yml suppressions[{i}]: bad date {exp!r}; use YYYY-MM-DD")
-                    exp = None
-            elif exp is not None and not isinstance(exp, date):
-                self.warnings.append(f"baseline.yml suppressions[{i}]: bad date {exp!r}; use YYYY-MM-DD")
-                exp = None
-            self.items.append(Suppression(reason=s["reason"], expires=exp, fingerprint=s.get("fingerprint"),
-                                          rule=s.get("rule"), file=s.get("file"), job=s.get("job"),
-                                          owner=s.get("owner", "")))
+            item = _entry(s)
+            if isinstance(item, str):
+                self.warnings.append(f"baseline.yml suppressions[{i}]: {item}; entry ignored")
+            else:
+                self.items.append(item)
+
+    def active(self) -> str:
+        """The suppressions that are valid now, as text: a cached result is only good for the same ones."""
+        return "\n".join(repr(s) for s in self.items if not s.expired())
 
     def apply(self, e: JobError) -> None:
         """Mark the error suppressed if a valid suppression matches. Infra errors
@@ -109,36 +115,42 @@ class Baseline:
         """
         if e.is_infra:
             return  # never suppress infrastructure problems
-        for s in self.items:
-            if s.matches(e):
-                if s.expired():
-                    self.expired_hits.append((s, e))
-                    e.suppression_reason = f"suppression expired on {s.expires} ({s.reason})"
-                    continue
-                e.suppressed = True
-                e.suppression_reason = s.reason + (f" (expires {s.expires})" if s.expires else "")
-                return
+        hits = [s for s in self.items if s.matches(e)]
+        valid = next((s for s in hits if not s.expired()), None)
+        if valid:
+            e.suppressed = True
+            e.suppression_reason = valid.reason + (f" (expires {valid.expires})" if valid.expires else "")
+        elif hits:
+            self.expired_hits.append((hits[-1], e))
+            e.suppression_reason = f"suppression expired on {hits[-1].expires} ({hits[-1].reason})"
 
     @staticmethod
     def write_from_run(root: str, run: RunResult, days: int, reason: str) -> tuple[Path, int]:
         """Add every active finding of `run` to baseline.yml with an expiry date.
-        Returns (path, number added). Existing entries are kept.
+        Returns (path, number added). Existing entries are kept, except expired ones for the same finding.
+        Raises ValueError if the file can't be read: it is not overwritten then.
         """
         path = Path(root) / ".gatewright" / "baseline.yml"
-        data = load_yaml_text(path.read_text(encoding="utf-8"), MAX_BASELINE) if path.exists() else None
-        data = data or {}
-        items = data.get("suppressions", []) or []
-        known = {s.get("fingerprint") for s in items}
-        expires = (date.today() + timedelta(days=days)).isoformat()
-        added = 0
+        try:
+            data = load_yaml_text(path.read_text(encoding="utf-8"), MAX_BASELINE) if path.exists() else None
+        except (yaml.YAMLError, OSError, UnicodeDecodeError) as bad:
+            raise ValueError(f"{path} could not be read ({bad}); repair it first.") from None
+        data = {} if data is None else data
+        items = (data.get("suppressions") or []) if isinstance(data, dict) else None
+        if not isinstance(items, list) or not all(isinstance(s, dict) for s in items):
+            raise ValueError(f"{path} should have `suppressions:` with a list of entries; repair it first.")
+        entries = [(s, _entry(s)) for s in items]
+        known = {i.fingerprint for _, i in entries if isinstance(i, Suppression) and not i.expired()}
+        try:
+            expires = (date.today() + timedelta(days=days)).isoformat()
+        except OverflowError:
+            raise ValueError(f"--days {days} is out of range.") from None
+        new: dict[str, dict] = {}
         for e in run.all_errors():
-            if e.is_infra or e.suppressed or e.fingerprint in known:
-                continue
-            items.append({"fingerprint": e.fingerprint, "rule": e.rule, "file": e.file, "job": e.job_id,
-                          "reason": reason, "expires": expires, "note": e.human[:120]})
-            known.add(e.fingerprint)
-            added += 1
-        data["suppressions"] = items
+            if not (e.is_infra or e.suppressed or e.fingerprint in known):
+                new[e.fingerprint] = {"fingerprint": e.fingerprint, "rule": e.rule, "file": e.file, "job": e.job_id,
+                                      "reason": reason, "expires": expires, "note": e.human[:120]}
+        data["suppressions"] = [s for s, _ in entries if str(s.get("fingerprint")) not in new] + [*new.values()]
         path.write_text("# Accepted findings. Each needs a reason and should expire.\n" +
                         yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        return path, added
+        return path, len(new)

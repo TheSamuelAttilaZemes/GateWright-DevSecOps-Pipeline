@@ -2,7 +2,8 @@
 """Container mode tests. They run against a real Docker daemon.
 
 Set GATEWRIGHT_TEST_IMAGE to an image that has `python` and `sh` (default: python:3.12-alpine).
-Skipped automatically when Docker or the image is not available."""
+Docker has to run and have the image. Machines that can't run Linux containers at all (GitHub's Windows and macOS
+runners) say so with GATEWRIGHT_NO_CONTAINERS=1; then these tests are not collected."""
 
 import os
 import shutil
@@ -34,7 +35,9 @@ def _docker_ready() -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(not _docker_ready(), reason=f"Docker daemon or image {IMAGE} not available")
+@pytest.fixture(scope="module", autouse=True)
+def docker_ready():
+    assert _docker_ready(), f"start Docker and run: docker pull {IMAGE}"
 
 
 def _jobs(body: str) -> str:

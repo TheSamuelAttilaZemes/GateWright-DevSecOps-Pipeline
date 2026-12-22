@@ -100,8 +100,10 @@ sequenceDiagram
 | `secrets.py` | Secret lookup and masking | add a secret backend (Vault, pass, ...) |
 | `doctor.py` | `gatewright doctor` checks | add a check |
 | `templates.py` | `gatewright init` templates | **add a project template** |
+| `packs.py`, `packs/*.yml` | The test library: ready-made jobs to run once or to add | **add a test to the library** |
 | `cli.py` | argparse commands | **add a command** |
 | `tui.py` | Textual app | change the terminal UI |
+| `tui_tests.py` | The `t` window: tests and presets | change the picker |
 | `install.sh` | Distro-aware installer (POSIX sh) | support a new distro in the installer |
 | `vcs/` | Git host adapters: `base.py` (interface, HTTP client with ETags), `github.py`, `gitea.py` (also Forgejo), `gitlab.py` | **add a git host** |
 | `queue.py` | Approval queue and watcher state in SQLite | change approval states |

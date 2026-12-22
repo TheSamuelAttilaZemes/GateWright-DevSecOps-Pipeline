@@ -14,12 +14,16 @@ Keep logic out of here - put it in the engine or a module so the TUI can use it 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import json
 import os
 import signal
+import stat
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from rich.console import Console
 from rich.markup import escape
@@ -39,6 +43,13 @@ PIPELINE_CHOICES = ("auto", "own", "project", "template")
 
 def _csv(v: str | None) -> list[str] | None:
     return [x.strip() for x in v.split(",") if x.strip()] if v else None
+
+
+def _chosen(option: str, v: str | None) -> list[str] | None:
+    """A comma list that chooses what runs. Empty (`-j "$JOBS"` without JOBS) must not mean everything."""
+    if v is not None and not _csv(v):
+        raise ValueError(f"{option} is empty. Leave it out to run everything.")
+    return _csv(v)
 
 
 def _load(args):
@@ -118,7 +129,7 @@ def _root(args) -> str:
     project, so e.g. `gatewright history` in your home folder doesn't create a database there."""
     root = find_root(args.dir)
     if not is_project(root):
-        err_console.print(f"[red]✗[/] No Gatewright project here ({root}): no .gatewright/pipeline.yml in this "
+        err_console.print(f"[red]✗[/] No Gatewright project here ({escape(str(root))}): no .gatewright/pipeline.yml in this "
                           "folder or a parent. Run `gatewright init` or use `-C <project>`.")
         sys.exit(2)
     return str(root)
@@ -141,10 +152,17 @@ def parse_coverage_args(values: list[str] | None) -> dict[str, float]:
     return out
 
 
-def _selection(args):
+def _selection(args, p):
+    from . import packs
     from .engine import Selection
-    return Selection(gates=_csv(args.gates), categories=_csv(args.category), jobs=_csv(args.job),
-                     use_cache=not args.no_cache, mode_override=args.mode,
+    what: dict[str, Any] = {"gates": _chosen("--gates", args.gates), "categories": _chosen("--category", args.category),
+                            "jobs": _chosen("--job", args.job),
+                            "tests": packs.resolve(_chosen("--pack", args.pack), _chosen("--test", args.test)) or None}
+    if args.preset is not None:
+        if any(what.values()):
+            raise ValueError("--preset is a complete selection; use it without -g, -c, -j, --pack and --test")
+        what = packs.preset(p, args.preset)
+    return Selection(**what, use_cache=not args.no_cache, mode_override=args.mode,
                      reports=_csv(args.report) or ["md", "html", "sarif", "junit"],
                      coverage=parse_coverage_args(args.coverage))
 
@@ -159,10 +177,11 @@ def cmd_init(args):
     except (FileExistsError, ValueError) as e:
         err_console.print(f"[red]✗[/] {escape(str(e))}")
         return 2
-    console.print(f"[green]✓[/] Created a [bold]{tpl}[/] pipeline in {root}")
+    console.print(f"[green]✓[/] Created a [bold]{tpl}[/] pipeline in {escape(str(root))}")
     for f in files:
-        console.print(f"  + {f}")
-    console.print("\nNext: [bold]gatewright doctor[/] to check tools, then [bold]gatewright run --dry-run[/].")
+        console.print(f"  + {escape(f)}")
+    console.print("\nNext: [bold]gatewright doctor[/] to check tools, then [bold]gatewright run --dry-run[/]. "
+                  "More tests to pick from: [bold]gatewright tests list[/].")
     return 0
 
 
@@ -176,6 +195,80 @@ def cmd_validate(args):
     return 0
 
 
+def cmd_tests(args):
+    """`gatewright tests`: look at the test library, and add tests from it to the project (packs.py)."""
+    from . import packs
+    root = find_root(args.dir)
+    p = _load(args) if is_project(root) else None
+    try:
+        if args.action == "list":
+            return _list_tests(p, str(root), args.names)
+        if not args.names:
+            raise ValueError(f"Name the tests or packs to {args.action}, e.g. gatewright tests {args.action} dead-code")
+        named = [n for n in args.names if n in packs.library()]
+        ids = packs.resolve(named, [n for n in args.names if n not in named])
+        if args.action == "show":
+            for i in ids:
+                print(packs.as_yaml(packs.tests()[i], p, args.gate))
+            return 0
+        if p is None:
+            _root(args)     # says that there is no project here, and exits
+        assert p is not None
+        return _add_tests(p, ids, args)
+    except ValueError as e:
+        err_console.print(f"[red]✗[/] {escape(str(e))}")
+        return 2
+
+
+def _list_tests(p, root: str, names: list[str]) -> int:
+    from . import packs
+    from .runner import tool_available
+    packs.resolve(names, None)
+    for pack in packs.library().values():
+        if names and pack.id not in names:
+            continue
+        t = Table(title=f"{pack.title} ({pack.id}): {pack.description}")
+        for col in ("Area", "Test", "What it finds", "State here"):
+            t.add_column(col, no_wrap=col == "Test")
+        for test in pack.tests:
+            if p and packs.own_job(p, test.id):
+                state = Text("in the project", style="green")
+            elif not packs.fits(test, root):
+                state = Text("nothing to test here", style="dim")
+            elif not tool_available(_library_job(test), root):
+                state = Text(f"{_library_job(test).tool_name} missing", style="yellow")
+            else:
+                state = Text("ready")
+            t.add_row(test.area, test.id, test.about + (" (Slow: runs only when named.)" if test.slow else ""), state)
+        console.print(t)
+    console.print("Look at one: gatewright tests show NAME · run it once: gatewright run --test NAME · "
+                  "make it part of the project: gatewright tests add NAME")
+    return 0
+
+
+def _library_job(test):
+    from .config import job_from_dict
+    return job_from_dict(test.job, "")
+
+
+def _add_tests(p, ids: list[str], args) -> int:
+    from . import packs
+    todo = []
+    for i in ids:
+        if packs.own_job(p, i):
+            console.print(f"[dim]–[/] {i}: already in the project")
+        elif i not in args.names and not packs.fits(packs.tests()[i], p.root):      # came with a whole pack
+            console.print(f"[dim]–[/] {i}: left out, there is nothing to test here")
+        else:
+            todo.append(i)
+    for i, f in zip(todo, packs.add(p, todo, args.gate)):
+        console.print(f"[green]✓[/] {i}: gate {packs.definition(packs.tests()[i], p, args.gate)['gate']}, "
+                      f"{escape(f.relative_to(p.root).as_posix())}")
+    if todo:
+        console.print("Next: [bold]gatewright doctor[/] shows which tools are missing.")
+    return 0
+
+
 def cmd_doctor(args):
     """`gatewright doctor`: tools, OS, Python and hardware checks (doctor.py)."""
     from .doctor import run_doctor
@@ -185,6 +278,14 @@ def cmd_doctor(args):
     except ConfigError as e:
         p = None
         err_console.print(f"[yellow]! pipeline not loaded ({len(e.problems)} problem(s)); checking base tools only[/]")
+    if args.pack is not None or args.test is not None:
+        from . import packs
+        try:
+            ids = packs.resolve(_chosen("--pack", args.pack), _chosen("--test", args.test))
+        except ValueError as e:
+            err_console.print(f"[red]✗[/] {escape(str(e))}")
+            return 2
+        p = packs.with_tests(p, ids) if p else None
     checks = run_doctor(p)
     t = Table(title="gatewright doctor")
     for col in ("", "Check", "Detail", "How to fix"):
@@ -197,7 +298,7 @@ def cmd_doctor(args):
             mark, bad = Text("✗", style="bold red"), bad + 1
         else:
             mark = Text("!", style="yellow")
-        t.add_row(mark, c.name + ("" if c.required else " (optional)"), c.detail, "" if c.ok else c.hint)
+        t.add_row(mark, c.name + ("" if c.required else " (optional)"), Text(c.detail), Text("" if c.ok else c.hint))
     console.print(t)
     hw = detect(str(find_root(args.dir)))
     prof = pick_profile(hw, p.profile if p else "auto")
@@ -252,7 +353,7 @@ def cmd_plan(args):
     p, opts = _subject(args)
     eng = Engine(p, **opts)
     try:
-        plan = eng.plan(_selection(args))
+        plan = eng.plan(_selection(args, p))
     except ValueError as e:
         err_console.print(f"[red]✗[/] {escape(str(e))}")
         return 2
@@ -282,7 +383,7 @@ def cmd_plan(args):
                 console.print(Text.assemble(f"    • {j.id} [{j.category}] cpu {j.cpu:g} mem {fmt_bytes(j.mem)} "
                                             f"timeout {j.timeout}s{needs}", tool))
                 if args.verbose:
-                    console.print(f"        $ {describe_command(j)}", style="dim")
+                    console.print(Text(f"        $ {describe_command(j)}"), style="dim")
         console.print()
     for w in plan.warnings:
         console.print(f"[yellow]! {escape(w)}[/]")
@@ -374,7 +475,7 @@ def cmd_run(args):
     eng = Engine(p, _Progress(args.verbose), **opts)
     old = _install_sigint(eng)
     try:
-        run = eng.run(_selection(args))
+        run = eng.run(_selection(args, p))
     except ValueError as e:
         err_console.print(f"[red]✗[/] {escape(str(e))}")
         return 2
@@ -465,7 +566,7 @@ def cmd_show(args):
         errs = j.errors if args.all else j.active_errors
         for e in errs:
             console.print(error_panel(e))
-    console.print(f"artifact: {run.artifact_dir}")
+    console.print(f"artifact: {escape(run.artifact_dir)}")
     return 0
 
 
@@ -483,7 +584,7 @@ def cmd_report(args):
     out = Path(args.out) if args.out else Path(root) / ".gatewright" / "reports" / run.run_id
     files, warns = write_reports(run, out, _csv(args.format) or ["md", "pdf"])
     for f in files:
-        console.print(f"[green]✓[/] {f}")
+        console.print(f"[green]✓[/] {escape(f)}")
     for w in warns:
         console.print(f"[yellow]! {escape(w)}[/]")
     return 0
@@ -499,8 +600,12 @@ def cmd_baseline(args):
         if not run:
             err_console.print("[red]✗[/] Run not found.")
             return 2
-        path, n = Baseline.write_from_run(root, run, args.days, args.reason)
-        console.print(f"[green]✓[/] Added {n} suppression(s) to {path} (expire in {args.days} days). "
+        try:
+            path, n = Baseline.write_from_run(root, run, args.days, args.reason)
+        except ValueError as e:
+            err_console.print(f"[red]✗[/] {escape(str(e))}")
+            return 2
+        console.print(f"[green]✓[/] Added {n} suppression(s) to {escape(str(path))} (expire in {args.days} days). "
                       "Review the file and give each a real reason.")
         return 0
     b = Baseline(root)
@@ -515,7 +620,7 @@ def cmd_baseline(args):
     for s in b.items:
         match = s.fingerprint or f"{s.rule} {s.file or ''}"
         exp = Text(str(s.expires or "never"), style="bold red" if s.expired() else "")
-        t.add_row(match, s.reason, exp, s.owner)
+        t.add_row(Text(match), Text(s.reason), exp, Text(s.owner))
     console.print(t)
     return 0
 
@@ -535,7 +640,7 @@ def cmd_verify(args):
     if problems:
         console.print(f"[bold red]✗ Artifact {run.run_id} failed verification:[/]")
         for p in problems:
-            console.print(f"  [red]•[/] {p}")
+            console.print(f"  [red]•[/] {escape(p)}")
         return 1
     console.print(f"[green]✓[/] Artifact {run.run_id} is intact (all checksums match).")
     try:
@@ -545,7 +650,7 @@ def cmd_verify(args):
     signed = (run_dir / signing.SIG_FILE).exists()
     if signed or args.require_signature or cfg.required:
         ok, why = signing.verify(run_dir, cfg.allowed_signers_path(root))
-        console.print(f"[green]✓[/] Signature: {why}" if ok else f"[bold red]✗ Signature: {why}[/]")
+        console.print(f"[green]✓[/] Signature: {escape(why)}" if ok else f"[bold red]✗ Signature: {escape(why)}[/]")
         if not ok:
             return 1
     else:
@@ -599,7 +704,7 @@ def _watcher(args):
     from .secrets import SecretStore
     root = str(find_root(args.dir))
     p = _load(args)
-    notifier = Notifier(p.notify, SecretStore(root), lambda m: console.print(f"[yellow]{m}[/]")) if p.notify else None
+    notifier = Notifier(p.notify, SecretStore(root), lambda m: console.print(f"[yellow]{escape(m)}[/]")) if p.notify else None
     return Watcher(root, log=lambda m: console.print(m, markup=False, highlight=False), notifier=notifier)
 
 
@@ -615,7 +720,7 @@ def cmd_watch(args):
         w.stop.set()
     old = signal.signal(signal.SIGINT, handler)
     c = w.cfg
-    console.print(f"[bold]Watching {c.provider}:{c.repo}[/] · branches {', '.join(c.branches)} · PRs "
+    console.print(f"[bold]Watching {c.provider}:{c.repo}[/] · branches {escape(', '.join(c.branches))} · PRs "
                   f"{'on' if c.pull_requests else 'off'} · mode {c.mode} · poll every {c.poll_interval}s")
     try:
         w.loop(once=args.once)
@@ -650,7 +755,7 @@ def cmd_approve(args):
     except ValueError as e:
         err_console.print(f"[red]✗[/] {escape(str(e))}")
         return 2
-    console.print(f"[green]✓[/] Approved #{item.id} {item.label}" +
+    console.print(f"[green]✓[/] Approved #{item.id} {escape(item.label)}" +
                   ("" if item.trusted else " [yellow](untrusted: runs without secrets)[/]"))
     return 0
 
@@ -663,7 +768,7 @@ def cmd_reject(args):
     except ValueError as e:
         err_console.print(f"[red]✗[/] {escape(str(e))}")
         return 2
-    console.print(f"Rejected #{item.id} {item.label}")
+    console.print(f"Rejected #{item.id} {escape(item.label)}")
     return 0
 
 
@@ -682,7 +787,7 @@ def cmd_hook(args):
             if unknown:
                 raise ValueError(f"Unknown gate(s) {', '.join(unknown)}; pipeline.yml has: {', '.join(sorted(known))}.")
             path = hooks.install(root, gates, args.force)
-            console.print(f"[green]✓[/] Installed {path}: `git push` now runs gate(s) {args.gates or 'commit'} first.")
+            console.print(f"[green]✓[/] Installed {escape(str(path))}: `git push` now runs gate(s) {args.gates or 'commit'} first.")
         elif args.action == "uninstall":
             console.print(hooks.uninstall(root))
         else:
@@ -703,16 +808,17 @@ def cmd_keygen(args):
     except signing.SigningError as e:
         err_console.print(f"[red]✗[/] {escape(str(e))}")
         return 2
-    console.print(f"[green]✓[/] Created {path} (private, keep it safe) and {path}.pub")
+    console.print(f"[green]✓[/] Created {escape(str(path))} (private, keep it safe) and {escape(str(path))}.pub")
     console.print("\nTrust this key by adding this line to .gatewright/allowed_signers (commit that file):")
     console.print(line, markup=False, highlight=False)
     if args.add:
         f = Path(_root(args)) / ".gatewright" / "allowed_signers"
         f.parent.mkdir(parents=True, exist_ok=True)
+        old = f.read_bytes() if f.exists() else b""
         with open(f, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-        console.print(f"[green]✓[/] Added to {f}")
-    console.print(f"\nThen in pipeline.yml:\n  signing:\n    key: {path}\n    identity: {args.identity}")
+            fh.write(("\n" if old and not old.endswith(b"\n") else "") + line + "\n")
+        console.print(f"[green]✓[/] Added to {escape(str(f))}")
+    console.print(f"\nThen in pipeline.yml:\n  signing:\n    key: {escape(str(path))}\n    identity: {args.identity}")
     return 0
 
 
@@ -736,7 +842,7 @@ def cmd_sign(args):
         err_console.print(f"[red]✗[/] {escape(str(e))}")
         return 2
     artifacts.pack(run_dir)
-    console.print(f"[green]✓[/] Signed run {run.run_id} as {meta['identity']} ({meta['fingerprint']})")
+    console.print(f"[green]✓[/] Signed run {run.run_id} as {escape(meta['identity'])} ({meta['fingerprint']})")
     return 0
 
 
@@ -745,7 +851,7 @@ def _deployer(args):
     from .notify import Notifier
     from .secrets import SecretStore
     p = _load(args)
-    notifier = Notifier(p.notify, SecretStore(p.root), lambda m: console.print(f"[yellow]{m}[/]")) if p.notify else None
+    notifier = Notifier(p.notify, SecretStore(p.root), lambda m: console.print(f"[yellow]{escape(m)}[/]")) if p.notify else None
     return Deployer(p, log=lambda m: console.print(m, markup=False, highlight=False), notifier=notifier)
 
 
@@ -754,8 +860,8 @@ def _print_deployment(d) -> int:
     style = "bold green" if ok else "bold yellow" if d.status == "rolled_back" else "bold red"
     console.print(Text(f"{'✓' if ok else '✗'} {d.kind} #{d.id} of run {d.run_id} to {d.env}: {d.status}", style=style))
     if d.note:
-        console.print(f"  {d.note}")
-    console.print(f"  logs: {d.log_dir}")
+        console.print(f"  {escape(d.note)}")
+    console.print(f"  logs: {escape(d.log_dir)}")
     return 0 if ok else 1
 
 
@@ -781,20 +887,22 @@ def cmd_rollback(args):
 
 def cmd_deployments(args):
     """`gatewright deployments [ENV]`: deployment history, and what is live where."""
+    from .deploy import VERIFY_FAILED
     d = _deployer(args)
     rows = d.deployments(args.env, args.n)
     if not rows:
         console.print("No deployments yet. Promote a run with `gatewright promote --to <environment>`.")
         return 0
     for env in sorted({r.env for r in rows}):
-        cur = d.current(env)
-        console.print(f"[bold]{env}[/]: live = {cur.run_id + ' (commit ' + cur.commit_sha[:8] + ')' if cur else 'nothing'}")
+        cur = d.live(env)
+        bad = ", but its verify failed" if cur and cur.status == VERIFY_FAILED else ""
+        console.print(f"[bold]{escape(env)}[/]: live = {f'{cur.run_id} (commit {cur.commit_sha[:8]}){bad}' if cur else 'nothing'}")
     t = Table(title="Deployments")
     for c in ("#", "Env", "Kind", "Run", "Commit", "Status", "When", "By", "Note"):
         t.add_column(c)
     for r in rows:
         st = Text(r.status, style="green" if r.status == "succeeded" else "yellow" if r.status == "rolled_back" else "red")
-        t.add_row(str(r.id), r.env, r.kind, r.run_id, r.commit_sha[:8], st, r.started, r.by, r.note[:50])
+        t.add_row(str(r.id), Text(r.env), r.kind, r.run_id, r.commit_sha[:8], st, r.started, Text(r.by), Text(r.note[:50]))
     console.print(t)
     return 0
 
@@ -816,7 +924,7 @@ def cmd_release_notes(args):
         return 2
     if args.output:
         Path(args.output).write_text(text, encoding="utf-8")
-        console.print(f"[green]✓[/] Wrote {args.output}")
+        console.print(f"[green]✓[/] Wrote {escape(args.output)}")
     else:
         print(text)
     return 0
@@ -836,7 +944,7 @@ def cmd_notify_test(args):
     for kind, _ in n.sent:
         console.print(f"[green]✓[/] {kind}")
     for w in n.warnings:
-        console.print(f"[red]✗[/] {w}")
+        console.print(f"[red]✗[/] {escape(w)}")
     return 1 if n.warnings else 0
 
 
@@ -868,7 +976,18 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("validate", help="check the pipeline configuration")
     file_arg(s)
     s.set_defaults(fn=cmd_validate)
-    sub.add_parser("doctor", help="check that required tools are installed").set_defaults(fn=cmd_doctor)
+    def test_args(s):
+        s.add_argument("--pack", help="comma list of packs from the test library (see: gatewright tests list)")
+        s.add_argument("--test", help="comma list of tests from the test library")
+
+    s = sub.add_parser("doctor", help="check that required tools are installed")
+    test_args(s)
+    s.set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("tests", help="look at the test library, add tests from it to the project")
+    s.add_argument("action", choices=["list", "show", "add"])
+    s.add_argument("names", nargs="*", help="tests or packs")
+    s.add_argument("--gate", help="with add and show: the gate they run in (default: the one the test is meant for)")
+    s.set_defaults(fn=cmd_tests)
     s = sub.add_parser("hw", help="show detected hardware and resource budget")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_hw)
@@ -878,6 +997,8 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("-g", "--gates", help="comma list of gates (default: enabled gates)")
         s.add_argument("-c", "--category", help="comma list of categories from pipeline.yml (default ones: dev,sec,ops)")
         s.add_argument("-j", "--job", help="comma list of job ids (dependencies are included)")
+        test_args(s)
+        s.add_argument("--preset", metavar="NAME", help="a selection saved under `presets:` in pipeline.yml")
         s.add_argument("--no-cache", action="store_true", help="ignore cached results")
         s.add_argument("--mode", choices=["enforced", "advisory"], help="override every gate's mode")
         s.add_argument("--report", help="report formats: md,html,pdf,sarif,junit (default md,html,sarif,junit)")
@@ -994,7 +1115,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_promote)
     s = sub.add_parser("rollback", help="redeploy the previous artifact of an environment")
     s.add_argument("env")
-    s.add_argument("--to", help="run id to roll back to (default: the one before the current)")
+    s.add_argument("--to", help="run id to roll back to (default: the last good one before what is there now)")
     s.add_argument("-y", "--yes", action="store_true")
     s.set_defaults(fn=cmd_rollback)
     s = sub.add_parser("deployments", help="deployment history and what is live")
@@ -1020,15 +1141,67 @@ def _lenient_output() -> None:
             stream.reconfigure(errors="replace")
 
 
+class _Pipe:
+    """An output whose reader may stop early (`gatewright show | head`). From then on the output goes nowhere, and the
+    command goes on: a run finishes, and the exit code is the real one."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+    def _try(self, action: Callable[..., Any], *args: Any) -> Any:
+        try:
+            return action(*args)
+        except OSError as e:
+            # Windows reports a closed pipe as "invalid argument"
+            if not isinstance(e, BrokenPipeError) and not (sys.platform == "win32" and e.errno == errno.EINVAL):
+                raise
+            nowhere = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(nowhere, self._stream.fileno())
+            os.close(nowhere)
+            return None
+
+    def write(self, text: str) -> int:
+        self._try(self._stream.write, text)
+        return len(text)
+
+    def flush(self) -> None:
+        self._try(self._stream.flush)
+
+
+def _is_pipe(stream: Any) -> bool:
+    try:
+        return stat.S_ISFIFO(os.fstat(stream.fileno()).st_mode)
+    except (AttributeError, OSError, ValueError):      # no stream (pythonw), or not a real file (tests, GUIs)
+        return False
+
+
+@contextlib.contextmanager
+def _closed_pipes_are_fine() -> Iterator[None]:
+    before = sys.stdout, sys.stderr
+    pipes = [_Pipe(s) if _is_pipe(s) else s for s in before]
+    sys.stdout, sys.stderr = pipes
+    try:
+        yield
+    finally:
+        for p in pipes:
+            if isinstance(p, _Pipe):
+                p.flush()       # here, not when Python exits: there an error would change the exit code
+        sys.stdout, sys.stderr = before
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the `gatewright` command."""
     _lenient_output()
-    args = build_parser().parse_args(argv)
-    try:
-        return args.fn(args) or 0
-    except KeyboardInterrupt:
-        err_console.print("[red]Interrupted.[/]")
-        return 130
+    with _closed_pipes_are_fine():
+        args = build_parser().parse_args(argv)
+        try:
+            return args.fn(args) or 0
+        except KeyboardInterrupt:
+            err_console.print("[red]Interrupted.[/]")
+            return 130
 
 
 if __name__ == "__main__":

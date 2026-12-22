@@ -1,0 +1,220 @@
+# The Dev pack: tests of the code itself. Format: docs/extending.md, "Add a test to the library".
+title: Dev pack
+description: Types, code health, dependencies, more kinds of tests, packages and the files around the code
+tests:
+  # ------------------------------------------------------------ types
+  - area: Types
+    about: Type errors in Python code, such as returning text where a number is promised.
+    job:
+      id: types-mypy
+      name: Python types (mypy)
+      gate: commit
+      run: mypy . --ignore-missing-imports --explicit-package-bases --exclude "(^|/)(build|dist|venv)/"
+      parser: mypy
+      tool: mypy
+      fail_on: medium
+      inputs: ["**/*.py", "**/*.pyi", "pyproject.toml", "mypy.ini", "setup.cfg"]
+      when_exists: ["*.py", "*/*.py", "src/**/*.py"]
+      resources: {cpu: 1, mem: 1GB}
+
+  - area: Types
+    about: Type errors in TypeScript, with the project's own compiler and tsconfig.json.
+    job:
+      id: types-tsc
+      name: TypeScript types (tsc)
+      gate: commit
+      run: npx --no-install tsc --noEmit --pretty false
+      parser: lines
+      tool: tsc
+      when_exists: [tsconfig.json]
+      resources: {cpu: 1, mem: 1GB}
+
+  # ------------------------------------------------------------ code health
+  - area: Code health
+    about: Python functions with so many branches that they are hard to understand and to test (more than 10).
+    job:
+      id: complexity
+      name: Functions that are too complex (ruff C901)
+      gate: commit
+      run: ruff check --select C901 --output-format json .
+      parser: ruff
+      tool: ruff
+      inputs: ["**/*.py", "pyproject.toml", "ruff.toml"]
+      when_exists: ["*.py", "*/*.py", "src/**/*.py"]
+
+  - area: Code health
+    about: Python code that can never run, and imports and variables nobody uses.
+    job:
+      id: dead-code
+      name: Dead code (vulture)
+      gate: commit
+      run: vulture . --min-confidence 80 --exclude ".venv,venv,node_modules,build,dist,tests,test_*.py"
+      parser: lines
+      tool: vulture
+      inputs: ["**/*.py", "pyproject.toml"]
+      when_exists: ["*.py", "*/*.py", "src/**/*.py"]
+
+  - area: Code health
+    about: Common spelling mistakes in code, comments and documentation.
+    job:
+      id: spelling
+      name: Spelling (codespell)
+      gate: commit
+      run: codespell --skip "./.git,./.gatewright,./.venv,./venv,./node_modules,./build,./dist,*.lock,*-lock.json,*.min.js,*.svg" .
+      parser: lines
+      tool: codespell
+
+  # ------------------------------------------------------------ dependencies
+  - area: Dependencies
+    about: Python packages that are imported but not declared, or declared but never used.
+    job:
+      id: deps-unused
+      name: Unused and missing dependencies (deptry)
+      gate: commit
+      run: deptry . --no-ansi --optional-dependencies-dev-groups dev,test,tests,lint,docs
+      parser: lines
+      tool: deptry
+      inputs: ["**/*.py", "pyproject.toml", "requirements*.txt"]
+      when_exists: [pyproject.toml, requirements.txt]
+
+  - area: Dependencies
+    about: Files, exports and packages of a Node project that nothing uses.
+    job:
+      id: node-unused
+      name: Unused files and dependencies (knip)
+      gate: commit
+      run: npx --no-install knip --no-progress --reporter sarif
+      parser: sarif
+      tool: knip
+      when_exists: [package.json]
+      resources: {cpu: 1, mem: 512MB}
+
+  - area: Dependencies
+    about: >-
+      Installed Python packages under the GPL or AGPL, which can oblige you to publish your own code. Change the list
+      after --fail-on to your own rules. Needs the project's virtual environment.
+    job:
+      id: licences
+      name: Licences of the dependencies (pip-licenses)
+      gate: commit
+      # the full path: on Windows, pip-licenses would find its own Python before the project's
+      run: >-
+        pip-licenses --python "$(python -c 'import sys; print(sys.executable)')" --from=mixed --fail-on
+        "GPLv2;GPLv3;GPL-2.0;GPL-3.0;GPL-2.0-only;GPL-2.0-or-later;GPL-3.0-only;GPL-3.0-or-later;AGPL-3.0;AGPL-3.0-only;AGPL-3.0-or-later;GNU
+        General Public License (GPL);GNU General Public License v2 (GPLv2);GNU General Public License v2 or later (GPLv2+);GNU
+        General Public License v3 (GPLv3);GNU General Public License v3 or later (GPLv3+);GNU Affero General Public License
+        v3;GNU Affero General Public License v3 or later (AGPLv3+)"
+      tool: pip-licenses
+      cache: false
+      when_exists: [.venv/pyvenv.cfg, venv/pyvenv.cfg, env/pyvenv.cfg]
+
+  # ------------------------------------------------------------ more kinds of tests
+  - area: Tests
+    about: The tests in tests/integration, which use real parts such as a database, apart from the fast unit tests.
+    job:
+      id: integration-tests
+      name: Integration tests (pytest)
+      gate: test
+      run: python -m pytest -q -p no:cacheprovider --junitxml="$GATEWRIGHT_OUT/junit.xml" tests/integration
+      parser: {type: junit, file: "$GATEWRIGHT_OUT/junit.xml"}
+      tool: pytest
+      cache: false
+      timeout: 1800
+      when_exists: [tests/integration]
+      resources: {cpu: 2, mem: 1GB}
+
+  - area: Tests
+    slow: true
+    about: Tests that pass only sometimes. Runs all of them three times and stops at the first failure.
+    job:
+      id: flaky-tests
+      name: Tests that are not reliable (pytest, three times)
+      gate: test
+      run: >-
+        python -m pytest -q -p no:cacheprovider --junitxml="$GATEWRIGHT_OUT/junit.xml" &&
+        python -m pytest -q -p no:cacheprovider --junitxml="$GATEWRIGHT_OUT/junit.xml" &&
+        python -m pytest -q -p no:cacheprovider --junitxml="$GATEWRIGHT_OUT/junit.xml"
+      parser: {type: junit, file: "$GATEWRIGHT_OUT/junit.xml"}
+      tool: pytest
+      cache: false
+      timeout: 3600
+      when_exists: ["test_*.py", "tests/**/test_*.py", "tests/**/*_test.py"]
+      resources: {cpu: 2, mem: 1GB}
+
+  # ------------------------------------------------------------ packages
+  - area: Package
+    about: The Python package builds, and PyPI would accept it and show its description.
+    tools: [build, twine]
+    job:
+      id: package-check
+      name: The package builds and is valid (build, twine)
+      gate: build
+      run: pyproject-build -o "$GATEWRIGHT_OUT/dist" . 2>&1 && twine check --strict "$GATEWRIGHT_OUT"/dist/* 2>&1
+      tool: pyproject-build
+      when_exists: [pyproject.toml, setup.py]
+
+  - area: Package
+    slow: true
+    about: Two builds of the same Python code give the same wheel, so anybody can check what you published.
+    tools: [build]
+    after: [package-check]       # two builds at the same time disturb each other
+    job:
+      id: build-twice
+      name: Reproducible build (two builds, compared)
+      gate: build
+      run: >-
+        pyproject-build -o "$GATEWRIGHT_OUT/a" . && pyproject-build -o "$GATEWRIGHT_OUT/b" . &&
+        cmp "$GATEWRIGHT_OUT"/a/*.whl "$GATEWRIGHT_OUT"/b/*.whl
+      tool: pyproject-build
+      env: {SOURCE_DATE_EPOCH: "1700000000"}
+      cache: false
+      when_exists: [pyproject.toml, setup.py]
+
+  # ------------------------------------------------------------ the files around the code
+  - area: Repository
+    about: The MkDocs site builds without warnings, such as links to pages that don't exist.
+    job:
+      id: docs-build
+      name: The documentation builds (mkdocs)
+      gate: build
+      run: mkdocs build --strict -d "$GATEWRIGHT_OUT/site"
+      tool: mkdocs
+      when_exists: [mkdocs.yml]
+
+  - area: Repository
+    about: Mistakes in shell scripts, such as missing quotes that delete the wrong folder. Reads the scripts git knows.
+    job:
+      id: shell-scripts
+      name: Shell scripts (shellcheck)
+      gate: commit
+      run: git ls-files -z "*.sh" | xargs -0 shellcheck -f gcc
+      parser: lines
+      tool: shellcheck
+      inputs: ["**/*.sh"]
+      when_exists: ["*.sh", "*/*.sh", "*/*/*.sh"]
+
+  - area: Repository
+    about: Broken YAML files and keys that are written twice. Style (such as long lines) only warns.
+    job:
+      id: yaml-lint
+      name: YAML files (yamllint)
+      gate: commit
+      run: >-
+        yamllint -f parsable -d "{extends: relaxed, rules: {line-length: disable, new-lines: disable},
+        ignore: [.venv/, venv/, node_modules/, build/, dist/, .gatewright/runs/]}" .
+      parser: lines
+      tool: yamllint
+      fail_on: medium
+      inputs: ["**/*.yml", "**/*.yaml"]
+
+  - area: Repository
+    about: Mistakes in GitHub Actions workflows, including untrusted text (a pull request's title) used in a script.
+    job:
+      id: workflow-lint
+      name: GitHub workflows (actionlint)
+      gate: commit
+      run: actionlint -no-color -oneline
+      parser: lines
+      tool: actionlint
+      cache: false
+      when_exists: [.github/workflows/*.yml, .github/workflows/*.yaml]

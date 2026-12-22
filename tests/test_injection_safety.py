@@ -11,7 +11,6 @@ import copy
 import io
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -28,7 +27,7 @@ from gatewright.tui import GatewrightApp
 from gatewright.vcs import VCSConfig, make_provider
 from gatewright.vcs.base import VCSEvent
 
-from .conftest import BASIC_PIPELINE, PY
+from .conftest import BASIC_PIPELINE, PY, link_to
 from .test_vcs import PR_GH, SECRET, gh_sig
 
 ESC = "\x1b"
@@ -57,15 +56,15 @@ def test_snippet_never_reads_outside_the_project(outside, form):
     assert snippet(str(root), name, 2) == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs extra rights on Windows")
 def test_snippet_never_follows_a_symlink_out_of_the_project(outside):
     """Regression: a symlink in the repository (`notes.txt -> ~/.ssh/id_rsa`) was read like a project file."""
     root, secret = outside
-    (root / "notes.txt").symlink_to(secret)
-    (root / "real.txt").write_text("a\nb\nc\n", encoding="utf-8")
-    (root / "inner.txt").symlink_to(root / "real.txt")          # a link that stays inside is fine
-    assert snippet(str(root), "notes.txt", 2) == []
-    assert snippet(str(root), "inner.txt", 2, context=1) == [(1, "a"), (2, "b"), (3, "c")]
+    notes = link_to(root / "notes.txt", secret)
+    (root / "sub").mkdir()
+    (root / "sub" / "real.txt").write_text("a\nb\nc\n", encoding="utf-8")
+    inner = link_to(root / "inner.txt", root / "sub" / "real.txt")          # a link that stays inside is fine
+    assert notes.is_file() and snippet(str(root), str(notes.relative_to(root)), 2) == []
+    assert snippet(str(root), str(inner.relative_to(root)), 2, context=1) == [(1, "a"), (2, "b"), (3, "c")]
 
 
 def test_snippet_reads_only_the_lines_it_shows(outside):

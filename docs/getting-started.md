@@ -131,6 +131,7 @@ gatewright tui
 |---|---|
 | `space` | Toggle the highlighted gate/category |
 | `o` | Open a build on this computer: a folder, archive or file (below) |
+| `t` | Pick tests from the [test library](test-library.md), or a preset |
 | `r` | Run the selected gates and categories |
 | `d` | Dry run (plan in the Log tab) |
 | `f` | Re-run what failed in the last run |

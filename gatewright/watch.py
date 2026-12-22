@@ -34,14 +34,17 @@ from typing import Any, Callable, cast
 from .config import load_pipeline
 from .engine import Engine, Selection
 from .hardware import detect, make_budget, pick_profile
+from .locks import Locked, file_lock
 from .models import BLOCKED, CANCELLED, FAILED, PASSED, SKIPPED, WARN, GateResult, RunResult
-from .queue import DONE, ERROR as Q_ERROR, Queue, QueueItem
+from .queue import DONE, ERROR as Q_ERROR, RUNNING as ITEM_RUNNING, Queue, QueueItem
 from .secrets import SecretStore
 from .vcs import VCSConfig, VCSError, VCSEvent, VCSProvider, make_provider
 from .vcs.base import ERROR, FAILURE, PENDING, RUNNING, SUCCESS
 from .winsupport import long_path
 
 LogFn = Callable[[str], None]
+HEARTBEAT = 60.0       # seconds between two signs of life (queue.watcher_alive waits for 180)
+INTERRUPTED = "the watcher was stopped during the run"      # note of an item that is run a second time
 
 
 def _clear_readonly_and_retry(func, path, _exc) -> None:
@@ -142,7 +145,7 @@ class Watcher:
         try:
             fn(*args)
             return True
-        except VCSError as e:
+        except Exception as e:  # also an answer nobody expected
             self.log(f"! {e}")
             return False
 
@@ -157,8 +160,8 @@ class Watcher:
             finally:
                 self._later.task_done()
 
-    def handle_events(self, events: list[VCSEvent], later: bool = False) -> list[QueueItem]:
-        """Queue new events (each commit once), mark superseded ones, set 'waiting' statuses.
+    def handle_events(self, events: list[VCSEvent], later: bool = False, seen: int | None = None) -> list[QueueItem]:
+        """Queue new events (each commit once), mark superseded ones, set 'waiting' statuses. `seen`: see Queue.add.
         `later`: talk to the git host in the background (a webhook has to be answered at once)."""
         def do(fn, *args):
             if later:
@@ -172,7 +175,7 @@ class Watcher:
                 self.log(f"! ignored an event for {ev.ref or '?'} with an invalid commit id {ev.sha[:50]!r}")
                 continue
             d = decide(self.cfg, ev)
-            item, superseded = self.queue.add(ev, d.trusted, d.auto)
+            item, superseded = self.queue.add(ev, d.trusted, d.auto, seen)
             for old in superseded:
                 do(self._status_all, old.sha, ERROR, f"superseded by {ev.sha[:8]}")
                 self.log(f"  #{old.id} superseded by a newer commit on the same {old.label.split(' @')[0]}")
@@ -194,9 +197,9 @@ class Watcher:
         before = self.queue.last_id()     # items a webhook adds while we poll are newer than the list
         try:
             events = self.provider.list_events(state)
-        except VCSError as e:
-            self.log(f"! {e}")
-            self.paused_until = e.retry_at
+        except Exception as e:  # a VCSError, or an answer with parts missing: the next poll may be fine
+            self.log(f"! {e}" if isinstance(e, VCSError) else f"! unexpected answer from {self.provider.name}: {e!r}")
+            self.paused_until = getattr(e, "retry_at", 0.0)
             # what was read so far is not read again when a big repository hits its limit half-way
             self.queue.set_state("poll_state", state)
             return []
@@ -205,7 +208,7 @@ class Watcher:
             for old in self.queue.close_missing({e.pr for e in events if e.pr}, before):
                 self._status_all(old.sha, ERROR, "the pull request was closed before it was approved")
                 self.log(f"  #{old.id} {old.label}: closed or merged, removed from the queue")
-        return self.handle_events(events)
+        return self.handle_events(events, seen=before)
 
     # ------------------------------------------------------------------ running
     def checkout(self, item: QueueItem) -> Path:
@@ -218,7 +221,7 @@ class Watcher:
 
         def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
             # longpaths: deep workspaces on Windows; child git processes (submodules) inherit it
-            p = subprocess.run(["git", "-c", "core.longpaths=true", *args], cwd=ws, env=env, capture_output=True, text=True,  # nosec B603 B607
+            p = subprocess.run(["git", "-c", "core.longpaths=true", *args], cwd=ws, env=env, capture_output=True, encoding="utf-8", errors="replace",  # nosec B603 B607
                                timeout=600, check=False)
             if check and p.returncode != 0:
                 raise VCSError(f"git {args[0]} failed: {p.stderr.strip()[-400:]}")
@@ -258,8 +261,43 @@ class Watcher:
                         f"but these jobs don't: {', '.join(open_jobs)}. Set `image:` and `network: false`.")
         return ""
 
+    def run_lock(self, item_id: int) -> Path:
+        """Held while an item runs, so another watcher can tell that it does."""
+        return Path(self.home) / ".gatewright" / "workspaces" / f"{item_id}.lock"
+
+    def recover(self) -> list[QueueItem]:
+        """Items that a killed watcher left "running": run them again, once. Returns those."""
+        again = []
+        for item in self.queue.list((ITEM_RUNNING,), 1000):
+            try:
+                with file_lock(self.run_lock(item.id)):
+                    if item.note != INTERRUPTED:
+                        self.queue.requeue(item.id, INTERRUPTED)
+                        again.append(item)
+                        self.log(f"↻ #{item.id} {item.label}: the watcher was stopped while it ran, so it runs again")
+                        continue
+                    why = "the watcher was stopped twice while it ran this commit"
+                    self.queue.finish(item.id, Q_ERROR, note=why)
+            except Locked:
+                continue        # another watcher is at it
+            self.run_lock(item.id).unlink(missing_ok=True)
+            self._status_all(item.sha, ERROR, why)
+            self.log(f"! #{item.id} {item.label}: {why}; it is not tried again")
+        return again
+
     def run_item(self, item: QueueItem) -> RunResult | None:
         """Run one claimed item and report statuses. Never raises."""
+        lock = self.run_lock(item.id)
+        try:
+            with file_lock(lock):
+                run = self._run_item(item)
+        except Locked:
+            self.log(f"! #{item.id} is being run by another watcher")
+            return None
+        lock.unlink(missing_ok=True)
+        return run
+
+    def _run_item(self, item: QueueItem) -> RunResult | None:
         self._later.join()     # a late "waiting" must not replace this run's statuses
         self.log(f"▶ #{item.id} {item.label}")
         try:
@@ -384,7 +422,7 @@ class Watcher:
                 except VCSError as e:
                     watcher.log(f"! rejected webhook from {self.client_address[0]}: {e}")
                     return self._reply(401, "invalid signature")
-                except (ValueError, KeyError) as e:
+                except (ValueError, KeyError, TypeError, AttributeError) as e:
                     return self._reply(400, f"bad payload: {e}")
                 items = watcher.handle_events(events, later=True)
                 self._reply(202, f"queued {len(items)}")
@@ -396,13 +434,20 @@ class Watcher:
     # ------------------------------------------------------------------ main loop
     def loop(self, once: bool = False) -> None:
         """Poll, run approved items, repeat. `once`: a single pass (cron, tests)."""
+        done = threading.Event()
+
+        def alive() -> None:        # in a thread of its own: a run can take hours
+            while not done.wait(HEARTBEAT):
+                self._safe(self.queue.heartbeat)
+        self.queue.heartbeat()
+        threading.Thread(target=alive, daemon=True, name="heartbeat").start()
         try:
+            self.recover()
             addr = self.start_webhook()
             if addr:
                 self.log(f"webhook listening on http://{addr[0]}:{addr[1]}{self.cfg.webhook.get('path', '/hook')}")
             next_poll = 0.0
             while not self.stop.is_set():
-                self.queue.heartbeat()
                 if time.monotonic() >= next_poll:
                     self.poll_once()
                     # a rate limited host is left alone until it says so
@@ -413,6 +458,7 @@ class Watcher:
                     break
                 self.stop.wait(2)
         finally:
+            done.set()
             if self._server:
                 self._server.shutdown()
 

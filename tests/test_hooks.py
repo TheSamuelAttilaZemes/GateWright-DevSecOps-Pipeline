@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """git pre-push hook: install/uninstall, backups, and a real push blocked by a failing gate."""
 
+import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from gatewright import hooks
 
-from .conftest import BASIC_PIPELINE, posix_only
+from .conftest import BASIC_PIPELINE
 
 from .conftest import PY  # noqa: E402
 
@@ -41,9 +44,9 @@ def test_not_a_git_repo(tmp_path):
         hooks.install(str(tmp_path), ["commit"])
 
 
-@posix_only
-@pytest.mark.skipif(not shutil.which("gatewright"), reason="the gatewright command is not on PATH")
-def test_real_push_is_blocked_by_failing_gate(project, tmp_path):
+def test_real_push_is_blocked_by_failing_gate(project, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("gatewright"), "the gatewright command is not installed: pip install -e ."
     root = _repo(project)
     bare = tmp_path.parent / (tmp_path.name + "-remote.git")
     subprocess.run(["git", "clone", "-q", "--bare", str(root), str(bare)], check=True)

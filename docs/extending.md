@@ -167,6 +167,32 @@ In `gatewright/templates.py`, add `GATES`, `POLICY` and a `{filename: yaml}` dic
 `--template` choices in `cli.py`. `tests/test_config.py::test_init_templates_are_valid` loads every
 template, so a broken template fails the tests. Keep commands portable (see [windows.md](windows.md#writing-job-commands-that-work-everywhere)).
 
+## Add a test to the library
+
+A test is one entry in `gatewright/packs/<pack>.yml`. A new file there is a new pack.
+
+```yaml
+  - area: Code health
+    about: What it finds, in one sentence for somebody who doesn't know the tool.
+    slow: true                 # optional: runs only when named
+    after: [package-check]     # optional: waits for this test, if both run in one gate
+    tools: [build, twine]      # optional: what to install, if it isn't just the job's tool
+    job:                       # a normal job, without category and optional
+      id: dead-code            # unique in the whole library; also the job's id
+      name: Dead code (vulture)
+      gate: commit
+      run: vulture .
+      parser: lines            # fits most linters
+      when_exists: ["*.py"]    # otherwise it is skipped
+```
+
+Then:
+1. Try it with the real tool on a project that is wrong and on one that is right, and add both to `CASES` in
+   `tests/test_packs.py`.
+2. If pip installs the tool, add it to `PIP_TOOLS` in `platform_info.py` and to `packs` in `pyproject.toml`. Otherwise add an
+   install hint in `doctor.py`.
+3. Add a row to [test-library.md](test-library.md#the-dev-pack).
+
 ## Support another Linux distribution
 
 Four places must agree, and a test checks that they do:

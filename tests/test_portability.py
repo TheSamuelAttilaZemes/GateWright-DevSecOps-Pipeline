@@ -19,7 +19,7 @@ from gatewright.engine import Engine, Selection
 from gatewright.models import JobError, PASSED
 from gatewright.runner import _kill_tree, expand_gatewright_vars, shell_command
 
-from .conftest import BASIC_PIPELINE, needs_posix_shell, posix_only
+from .conftest import BASIC_PIPELINE, needs_posix_shell
 
 GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
 
@@ -95,13 +95,15 @@ def test_fingerprint_same_on_windows_and_linux(tmp_path):
     assert b.file == "app/c.py" and a.fingerprint == b.fingerprint
 
 
-@posix_only
 def test_kill_tree_without_process_group(monkeypatch):
     """On Windows there is no killpg; children of the shell must still die."""
-    proc = subprocess.Popen(["sh", "-c", "sleep 100 & sleep 100 & wait"])
-    time.sleep(0.5)
-    kids = psutil.Process(proc.pid).children(recursive=True)
-    assert len(kids) >= 2
+    kid = "import time; time.sleep(100)"
+    proc = subprocess.Popen([sys.executable, "-c", "import subprocess, sys\nfor _ in 'ab': subprocess.Popen([sys.executable, "
+                             f"'-c', {kid!r}])\n{kid}"])
+    deadline = time.time() + 20
+    while len(kids := psutil.Process(proc.pid).children(recursive=True)) < 2:
+        assert time.time() < deadline
+        time.sleep(0.1)
     monkeypatch.setattr("gatewright.runner.os.name", "nt")
     _kill_tree(proc)
     monkeypatch.undo()
@@ -110,7 +112,6 @@ def test_kill_tree_without_process_group(monkeypatch):
     assert not [k for k in kids if k.is_running() and k.status() != psutil.STATUS_ZOMBIE]
 
 
-@posix_only
 def test_non_utf8_locale_does_not_crash(tmp_path, tmp_path_factory):
     """Windows defaults to cp1252; simulate a non-UTF-8 locale and write non-ASCII text."""
     code = f"""
@@ -137,7 +138,7 @@ print("OK")
     assert "OK" in out.stdout
 
 
-@pytest.mark.skipif(os.name != "nt", reason="real Windows only")
+@pytest.mark.windows_api
 def test_real_windows_smoke(project):
     root = project(BASIC_PIPELINE, """\
         jobs:

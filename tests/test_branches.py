@@ -16,7 +16,7 @@ from gatewright.models import GateResult, JobError, JobResult, RunResult
 from gatewright.secrets import SecretStore
 from gatewright.vcs import VCSConfig, VCSEvent, make_provider
 
-from .conftest import BASIC_PIPELINE
+from .conftest import BASIC_PIPELINE, program
 
 from .conftest import PY  # noqa: E402
 SHA = "e" * 40
@@ -140,18 +140,12 @@ def test_cli_failed_job_with_only_suppressed_errors(capsys):
 
 
 def test_keygen_without_add(tmp_path, capsys):
-    import shutil
-    if not shutil.which("ssh-keygen"):
-        pytest.skip("needs ssh-keygen")
     assert cli.main(["-C", str(tmp_path), "keygen", "--identity", "me@x", "--key", str(tmp_path / "k")]) == 0
     assert "Added to" not in capsys.readouterr().out and not (tmp_path / ".gatewright").exists()
 
 
 # ---------------------------------------------------------------- deploy: signed, auto-rollback notify, no notifier
 def _signed(project, tmp_path, env_yaml):
-    import shutil
-    if not shutil.which("ssh-keygen"):
-        pytest.skip("needs ssh-keygen")
     from gatewright import signing
     key = tmp_path / "keys" / "k"
     line = signing.keygen(key, "me@x")
@@ -324,15 +318,12 @@ def test_error_line_highlight_in_color_mode(tmp_path, monkeypatch):
     assert render.error_panel(e)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the fake docker is a POSIX shell script")
 def test_container_job_with_a_fake_docker(tmp_path, monkeypatch):
     """Container code paths without a Docker daemon: argv, no network, path mapping back to the project."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    fake = bindir / "docker"
-    fake.write_text('#!/bin/sh\necho "$@" > "$FAKE_DOCKER_ARGS"\n'
-                    'echo "/work/app.py:1: boom" >&2\nexit 1\n')
-    fake.chmod(0o755)
+    program(bindir, "docker", "import os, sys\nopen(os.environ['FAKE_DOCKER_ARGS'], 'w').write(' '.join(sys.argv[1:]))\n"
+                              "sys.exit('/work/app.py:1: boom')\n")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_DOCKER_ARGS", str(tmp_path / "args.txt"))
     root = tmp_path / "proj"

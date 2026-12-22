@@ -514,18 +514,16 @@ def test_shims_are_made_once_by_parallel_runs(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------- L16: offline install
-@pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
 def test_install_sh_offline_never_contacts_the_network(tmp_path):
+    from .test_install import FIXTURES, SH
     (tmp_path / "wheel folder").mkdir()
     sh = Path(__file__).resolve().parents[1] / "install.sh"
-    if os.name == "nt":
-        pytest.skip("install.sh is for Linux and macOS")
-    p = subprocess.run(["sh", str(sh), "--dry-run", "--offline", str(tmp_path / "wheel folder"), "--prefix",
+    p = subprocess.run([SH, str(sh), "--dry-run", "--os-release", str(FIXTURES / "debian"), "--offline", str(tmp_path / "wheel folder"), "--prefix",
                         str(tmp_path / "p"), "--bin-dir", str(tmp_path / "b")], capture_output=True, text=True)
     out = p.stdout + p.stderr
     assert p.returncode == 0, out
     assert "Skipping system packages" in out and "--upgrade pip" not in out
-    p = subprocess.run(["sh", str(sh), "--dry-run", "--offline", str(tmp_path / "gone")], capture_output=True, text=True)
+    p = subprocess.run([SH, str(sh), "--dry-run", "--os-release", str(FIXTURES / "debian"), "--offline", str(tmp_path / "gone")], capture_output=True, text=True)
     assert p.returncode != 0 and "not a folder" in p.stderr
 
 

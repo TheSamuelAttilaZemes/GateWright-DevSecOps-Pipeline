@@ -33,7 +33,7 @@ END = "\x1e"
 
 
 def _git(root: str, *args: str) -> str:
-    p = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=60,  # nosec B603 B607
+    p = subprocess.run(["git", "-c", "i18n.logOutputEncoding=UTF-8", *args], cwd=root, capture_output=True, encoding="utf-8", errors="replace", timeout=60,  # nosec B603 B607
                        check=False)
     if p.returncode != 0:
         raise ValueError(p.stderr.strip() or f"git {' '.join(args)} failed")
@@ -58,7 +58,7 @@ def commits(root: str, from_ref: str | None, to_ref: str = "HEAD", limit: int = 
     _check_ref(to_ref)   # a "ref" like --output=x would otherwise be read by git as an option
     rng = f"{from_ref}..{to_ref}" if from_ref else to_ref
     out = _git(root, "log", "--no-merges", f"--max-count={limit}",
-               f"--format=%H{SEP}%s{SEP}%an{SEP}%ad{SEP}%b{END}", "--date=short", rng)
+               f"--format=%H{SEP}%s{SEP}%an{SEP}%ad{SEP}%b{END}", "--date=short", rng, "--")   # `--`: a branch can have the name of a folder
     result = []
     for rec in out.split(END):
         rec = rec.strip("\n")

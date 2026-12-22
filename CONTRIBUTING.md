@@ -21,14 +21,14 @@ Thanks for helping! Gatewright is meant to be taken apart and adapted, so contri
 ```bash
 git clone <your fork> gatewright && cd gatewright
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[dev,tools,pdf]"
+pip install -e ".[dev,tools,packs,pdf]"
 pytest
 gatewright run                                           # Gatewright's own pipeline on itself
 ```
 
 ## Before opening a pull request
 
-- [ ] `pytest` passes (skipped tests are fine if their reason applies to your machine)
+- [ ] `pytest` passes, with **no skipped test** ([what it needs](docs/testing.md#no-test-is-skipped))
 - [ ] `ruff check gatewright tests --select E,F,W --ignore E501` is clean
 - [ ] `python -m mypy` reports no issues ([type checking](docs/testing.md#type-checking))
 - [ ] `bandit -q -r gatewright -ll` reports nothing new
@@ -48,16 +48,18 @@ gatewright run                                           # Gatewright's own pipe
 ## Rules for every change
 
 1. **100% line and branch coverage** of `gatewright/` on Linux. New code ships with tests.
-2. Test both sides of anything that depends on the machine, with fakes where needed.
-3. `# pragma: no cover` only for code Linux can't run, with a reason on the line and a row in
+2. **No test is skipped.** A skipped test counts as failed: install what it needs, or write it so that it runs. What exists on one
+   system only is listed in [docs/testing.md](docs/testing.md#no-test-is-skipped), and CI runs it on that system.
+3. Test both sides of anything that depends on the machine, with fakes where needed.
+4. `# pragma: no cover` only for code Linux can't run, with a reason on the line and a row in
    [docs/testing.md](docs/testing.md#pragmas-only-for-code-the-test-os-cant-run).
-4. Every bug fix gets a test whose docstring or comment says `Regression:` and what was wrong.
-5. Errors are for humans: what went wrong, where, what to do. A bad config value never ends in a traceback.
-6. Docs change with the code: `tests/test_docs.py` checks every config key, command, TUI key and link.
-7. `CHANGELOG.md`, and the version in **both** `pyproject.toml` and `gatewright/__init__.py`.
-8. [docs/known-issues.md](docs/known-issues.md) stays honest. It is handed out as a separate file with each release.
-9. The [security decisions](docs/project.md#security-decisions-that-must-not-regress) stay.
-10. The name is **Gatewright Pipeline**, a DevSecOps pipeline.
+5. Every bug fix gets a test whose docstring or comment says `Regression:` and what was wrong.
+6. Errors are for humans: what went wrong, where, what to do. A bad config value never ends in a traceback.
+7. Docs change with the code: `tests/test_docs.py` checks every config key, command, TUI key and link.
+8. `CHANGELOG.md`, and the version in **both** `pyproject.toml` and `gatewright/__init__.py`.
+9. [docs/known-issues.md](docs/known-issues.md) stays honest. It is handed out as a separate file with each release.
+10. The [security decisions](docs/project.md#security-decisions-that-must-not-regress) stay.
+11. The name is **Gatewright Pipeline**, a DevSecOps pipeline.
 
 ## Code guidelines
 

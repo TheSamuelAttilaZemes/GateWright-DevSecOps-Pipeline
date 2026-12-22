@@ -25,11 +25,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 import xml.etree.ElementTree as ET  # nosec B405 - parsing local tool reports only
 from pathlib import Path
 from typing import Callable
+from urllib.parse import unquote
 
 from .models import Job, JobError, plain
 from .winsupport import true_case
@@ -402,21 +404,57 @@ def parse_ruff(job, stdout, stderr, code, root, report):
     return errs, {"lint.issues": len(errs)}
 
 
+# files that pytest reads as tests, and everything in a tests folder: asserts are how tests are written
+TEST_FILES = re.compile(r"(^|/)(tests?/.*|test_[^/]*|[^/]*_test|conftest)\.py$")
+
+
+# app.py:3: text · app.py:3:7: text · app.ts(3,7): text · pyproject.toml: DEP002 text (about the whole file)
+_LINE = re.compile(r"^(?P<file>(?:[A-Za-z]:)?[^:\n]+?)"
+                   r"(?:\((?P<l1>\d+),\d+\):|:(?P<l2>\d+)(?::\d+)?:|:(?= [A-Z]+\d+ ))[ \t]*(?P<msg>\S.*)$", re.M)
+_LEVEL = re.compile(r"^\[?(error|fatal|warning|note|info|style)\]?[: ]\s*", re.I)
+_RULE = re.compile(r"^(?P<first>[A-Z]+\d+)[: ]\s*|\s*[\[(](?P<last>[A-Za-z][\w-]*)[\])]$")
+
+
+@parser("lines")
+def parse_lines(job, stdout, stderr, code, root, report):
+    """Tools that print `file:line: message` (compilers and most linters): one finding per line. An error is medium,
+    anything else low. Lines about files that don't exist are something else, e.g. a time."""
+    errs = []
+    for m in _LINE.finditer(report or f"{stdout}\n{stderr}"):
+        file, text = relpath(m["file"], root) or "", m["msg"].strip()
+        if not (Path(root) / file).is_file():
+            continue
+        level = _LEVEL.match(text)
+        text = text[level.end():] if level else text
+        rule = _RULE.search(text)
+        text = _RULE.sub("", text, count=1) if rule else text
+        line = int(m["l1"] or m["l2"] or 0) or None
+        human, _ = describe(job.tool_name, "", _shorten(text, 400), file, line)
+        errs.append(JobError(job.id, "lint", "medium" if level and level[1].lower() in ("error", "fatal") else "low", human,
+                             "Fix it, or see the tool's documentation" + (f" for {rule['first'] or rule['last']}." if rule else "."),
+                             raw=m.group(0), file=file, line=line,
+                             rule=(rule["first"] or rule["last"]) if rule else None, tool=job.tool_name))
+    return errs, {"lint.issues": len(errs)}
+
+
 @parser("bandit")
 def parse_bandit(job, stdout, stderr, code, root, report):
-    """`bandit -f json`."""
+    """`bandit -f json`. Asserts in test files are left out; everything else in them is reported."""
     data = _json(report or stdout)
-    errs = []
+    errs, asserts = [], 0
     for r in data.get("results", []):
         rule = r.get("test_id", "")
         file, line = r.get("filename"), r.get("line_number")
+        if rule == "B101" and TEST_FILES.search(posixpath.normpath(relpath(file, root) or "")):
+            asserts += 1
+            continue
         human, hint = describe("bandit", rule, r.get("issue_text", ""), relpath(file, root), line,
                                r.get("more_info", ""))
         sev = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}.get(r.get("issue_severity", "LOW"), "low")
         errs.append(JobError(job.id, "finding", sev, human, hint,
                              raw=f"[{rule}:{r.get('test_name', '')}] {r.get('issue_text', '')}",
                              file=file, line=line, rule=rule, tool="bandit"))
-    return errs, {}
+    return errs, ({"findings.ignored": asserts} if asserts else {})
 
 
 @parser("junit")
@@ -473,29 +511,50 @@ def parse_sarif(job, stdout, stderr, code, root, report):
     Uses `security-severity` when the tool provides it.
     """
     data = _json(report or stdout)
-    errs = []
-    for run in data.get("runs", []):
-        tool = ((run.get("tool") or {}).get("driver") or {}).get("name", job.tool_name).lower()
-        rules = {r.get("id"): r for r in ((run.get("tool") or {}).get("driver") or {}).get("rules", [])}
-        for res in run.get("results", []):
-            rid = res.get("ruleId", "")
+    errs, accepted = [], 0
+    for run in data.get("runs") or []:
+        tools = run.get("tool") or {}
+        driver = tools.get("driver") or {}
+        tool = (driver.get("name") or job.tool_name).lower()
+        in_order = driver.get("rules") or []
+        rules = {r.get("id"): r for part in [*(tools.get("extensions") or []), driver] for r in part.get("rules") or []}
+        for res in run.get("results") or []:
+            if res.get("kind") in ("pass", "notApplicable"):
+                continue        # a check that was fine
+            marks = res.get("suppressions")
+            if marks and all(m.get("status", "accepted") == "accepted" for m in marks):
+                accepted += 1   # in the code (`# nosemgrep`) or in the tool's own configuration
+                continue
+            index = res.get("ruleIndex", -1)
+            rid = res.get("ruleId") or (res.get("rule") or {}).get("id") or \
+                (in_order[index].get("id") if 0 <= index < len(in_order) else "") or ""
+            rule = rules.get(rid) or {}
             msg = (res.get("message") or {}).get("text", "")
             loc = ((res.get("locations") or [{}])[0].get("physicalLocation") or {})
-            file = (loc.get("artifactLocation") or {}).get("uri")
+            uri = (loc.get("artifactLocation") or {}).get("uri")
+            file = unquote(uri) if uri else uri
             line = (loc.get("region") or {}).get("startLine")
-            sev = _SARIF_SEV.get(res.get("level", "warning"), "medium")
-            props = (rules.get(rid) or {}).get("properties", {})
+            level = res.get("level") or (rule.get("defaultConfiguration") or {}).get("level") or "warning"
+            sev = _SARIF_SEV.get(level, "medium")
+            props = rule.get("properties") or {}
             if "security-severity" in props:
                 try:
                     s = float(props["security-severity"])
                     sev = "critical" if s >= 9 else "high" if s >= 7 else "medium" if s >= 4 else "low"
                 except (TypeError, ValueError):   # null / "n/a": keep the level-based severity
                     pass
-            help_text = ((rules.get(rid) or {}).get("help") or {}).get("text", "")
+            help_text = (rule.get("help") or {}).get("text", "")
             human, hint = describe(tool, rid, msg, relpath(file, root), line, help_text[:300])
             errs.append(JobError(job.id, "finding", sev, human, hint, raw=f"{rid}: {msg}",
                                  file=file, line=line, rule=rid, tool=tool))
-    return errs, {}
+    return errs, ({"findings.ignored": accepted} if accepted else {})
+
+
+def _installed(path: str, root: str) -> bool:
+    """Is this file in an installed package (a virtual environment, node_modules), not in the project's own code?"""
+    folders = Path(path).parts[:-1]
+    return "node_modules" in folders or any(
+        os.path.isfile(os.path.join(root, *folders[:i], "pyvenv.cfg")) for i in range(1, len(folders) + 1))
 
 
 @parser("gitleaks")
@@ -505,8 +564,10 @@ def parse_gitleaks(job, stdout, stderr, code, root, report):
     errs, own = [], 0
     for f in data or []:
         file, line = f.get("File"), f.get("StartLine")
-        if OWN_FILES.match(relpath(file, root) or ""):
-            own += 1      # an earlier run's report about a secret: it is not in the project (any more)
+        rel = relpath(file, root) or ""
+        # an earlier run's report about a secret (it is not in the project any more), or somebody else's package
+        if OWN_FILES.match(rel) or _installed(rel, root):
+            own += 1
             continue
         errs.append(JobError(
             job.id, "secret", "critical",
@@ -589,5 +650,10 @@ def parse_output(job: Job, stdout: str, stderr: str, exit_code: int, root: str,
                            raw=(stdout + "\n" + stderr)[-MAX_RAW:], tool=job.tool_name)
         return [], {}, problem
     for err in errs:
+        # a tool can report anything, and a tested build can bring its own "tool"
+        for name in ("human", "hint", "raw", "file", "rule", "tool"):
+            value = getattr(err, name)
+            if value is not None:
+                setattr(err, name, plain(str(value)))
         finalize(err, root)
     return errs, metrics, None

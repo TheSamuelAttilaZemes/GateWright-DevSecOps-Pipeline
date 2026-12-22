@@ -198,6 +198,14 @@ def _check_coverage(pdata: dict, rel: str, ctx) -> None:
                 ctx.add(f"{rel}: {where}: {why}; {COVERAGE_HELP}")
                 holder["coverage"] = None
 
+
+# a saved selection; the keys mean the same as the options of `gatewright run`
+PRESET_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {"description": {"type": "string"}, "gates": _STR_LIST, "categories": _STR_LIST, "jobs": _STR_LIST,
+                   "packs": _STR_LIST, "tests": _STR_LIST},
+}
+
 PIPELINE_SCHEMA = {
     "type": "object",
     "required": ["gates"],
@@ -266,6 +274,7 @@ PIPELINE_SCHEMA = {
         "environments": {"type": "object", "additionalProperties": ENVIRONMENT_SCHEMA},
         "jobs": {"type": "array", "items": JOB_SCHEMA},
         "include": _STR_LIST,
+        "presets": {"type": "object", "additionalProperties": PRESET_SCHEMA},
     },
 }
 
@@ -335,7 +344,7 @@ def _load_yaml(path: Path, ctx: _Ctx):
     return None, None
 
 
-def _job_from_dict(d: dict, source: str, default_shell: str = "auto", default_category: str = "dev") -> Job:
+def job_from_dict(d: dict, source: str, default_shell: str = "auto", default_category: str = "dev") -> Job:
     res = d.get("resources", {}) or {}
     parser = d.get("parser", "generic")
     if isinstance(parser, str):
@@ -480,7 +489,7 @@ def load_pipeline(root: str | os.PathLike = ".", file: str | os.PathLike | None 
     categories = [Category(id=c["id"], title=plain(c.get("title", "")), description=plain(c.get("description", "")),
                            colour=c.get("colour", "")) for c in pdata.get("categories") or []] \
         or list(DEFAULT_CATEGORIES)
-    jobs = [_job_from_dict(d, s, pdata.get("shell", "auto"), categories[0].id) for d, s in raw_jobs]
+    jobs = [job_from_dict(d, s, pdata.get("shell", "auto"), categories[0].id) for d, s in raw_jobs]
     policy = [PolicyRule(id=p["id"], metric=p["metric"], op=p["op"], value=float(p["value"]),
                          description=p.get("description", ""), gates=list(p.get("gates", [])),
                          severity=p.get("severity", "high"))
@@ -492,7 +501,7 @@ def load_pipeline(root: str | os.PathLike = ".", file: str | os.PathLike | None 
                     vcs=pdata.get("vcs") or {}, signing=pdata.get("signing") or {},
                     environments=pdata.get("environments") or {}, coverage=coverage_rule(pdata.get("coverage")),
                     keep_runs=pdata.get("keep_runs") or 0, categories=categories, file=origin,
-                    warnings=_file_warnings(origin, pfile, root, pdata))
+                    warnings=_file_warnings(origin, pfile, root, pdata), presets=pdata.get("presets") or {})
     _semantic_checks(pipe, ctx)
     if ctx.problems:
         raise ConfigError(ctx.problems)
@@ -519,6 +528,22 @@ def _is_colour(text: str) -> bool:
     except ColorParseError:
         return False
     return True
+
+
+def _check_presets(p: Pipeline, pf: str, ctx: _Ctx) -> None:
+    from .packs import resolve
+    for name, preset in p.presets.items():
+        where = f"{pf}: preset '{name}'"
+        if not any(preset.get(k) for k in ("gates", "categories", "jobs", "packs", "tests")):
+            ctx.add(f"{where} selects nothing; give it gates, categories, jobs, packs or tests")
+        for key, what, find in (("gates", "gate", p.gate), ("categories", "category", p.category), ("jobs", "job", p.job)):
+            for item in preset.get(key, []):
+                if not find(item):
+                    ctx.add(f"{where} uses unknown {what} '{item}'")
+        try:
+            resolve(preset.get("packs"), preset.get("tests"))
+        except ValueError as e:
+            ctx.add(f"{where}: {e}")
 
 
 def _semantic_checks(p: Pipeline, ctx: _Ctx) -> None:
@@ -585,6 +610,7 @@ def _semantic_checks(p: Pipeline, ctx: _Ctx) -> None:
             ctx.add(f"{pf}: vcs.gates lists unknown gate '{g}'")
     if vcs.get("provider") in ("gitea", "forgejo") and not vcs.get("api_url"):
         ctx.add(f"{pf}: vcs.api_url is required for Gitea/Forgejo, e.g. https://codeberg.org/api/v1")
+    _check_presets(p, pf, ctx)
     envs = p.environments or {}
     for name, env in envs.items():
         for g in env.get("requires", []):

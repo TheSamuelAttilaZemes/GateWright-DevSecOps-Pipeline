@@ -68,7 +68,7 @@ suppressions:
     expires: 2027-06-30
 ```
 
-- `reason` is required, and an entry without one is ignored with a warning.
+- `reason` is required. An entry without one, or with a date that can't be read, is ignored with a warning.
 - When `expires` passes, the finding is **active again**, and the run warns that the suppression expired.
 - INFRA errors can't be suppressed.
 - `gatewright baseline create [run] --days 90 --reason "..."` adds every current finding. Review the

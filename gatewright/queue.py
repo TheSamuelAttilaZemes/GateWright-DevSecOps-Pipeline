@@ -8,6 +8,8 @@ Life of a queue item:
        ├──reject──▶ rejected                                   └─(crash)─▶ error
        └──newer commit on the same branch/PR──▶ superseded
 
+If the watcher is killed during a run, the next one runs that commit again, once (watch.Watcher.recover).
+
 Every item is pinned to one commit SHA. Approving item 7 runs exactly that
 commit, even if the branch has moved on since (a later push becomes a new item).
 """
@@ -44,6 +46,13 @@ CREATE TABLE IF NOT EXISTS vcs_state (name TEXT PRIMARY KEY, value TEXT);
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+SETTLED = 120.0     # seconds after which a git host's list surely knows what its webhook told us
+
+
+def _age(when: str) -> float:
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(when)).total_seconds()
 
 
 @dataclass
@@ -100,13 +109,25 @@ class Queue:
             d[k] = d[k] or ""
         return QueueItem(**d)
 
-    def add(self, ev: VCSEvent, trusted: bool, auto_approve: bool) -> tuple[QueueItem | None, list[QueueItem]]:
+    def add(self, ev: VCSEvent, trusted: bool, auto_approve: bool,
+            seen: int | None = None) -> tuple[QueueItem | None, list[QueueItem]]:
         """Queue an event. Returns (new item or None if this commit is already known,
-        older open items of the same branch/PR that are now superseded)."""
+        older open items of the same branch/PR that are now superseded).
+
+        A commit comes back when its closed pull request is opened again, or when the branch goes back to it. `seen`
+        (polling) is the last item there was before the host was asked: its list can be older than what a webhook has
+        added since, also for a short time after that, and must not bring the old commit back."""
         with closing(self._conn()) as c:
             c.execute("BEGIN IMMEDIATE")
             try:
-                if c.execute("SELECT 1 FROM queue WHERE key=? AND sha=?", (ev.key, ev.sha)).fetchone():
+                last = c.execute("SELECT * FROM queue WHERE key=? ORDER BY id DESC LIMIT 1", (ev.key,)).fetchone()
+                if last and last["sha"] == ev.sha:
+                    known = last["state"] != SUPERSEDED         # superseded without a newer commit: it was closed
+                else:
+                    known = bool(last) and seen is not None and (last["id"] > seen or (
+                        _age(last["created"]) < SETTLED and c.execute(
+                            "SELECT 1 FROM queue WHERE key=? AND sha=?", (ev.key, ev.sha)).fetchone() is not None))
+                if known:
                     c.execute("COMMIT")
                     return None, []
                 older = [self._item(r) for r in c.execute(
@@ -193,6 +214,11 @@ class Queue:
             c.execute("UPDATE queue SET state=? WHERE id=?", (RUNNING, r["id"]))
             c.execute("COMMIT")
         return self.get(r["id"])
+
+    def requeue(self, item_id: int, note: str) -> None:
+        """Run an item again that a killed watcher left behind."""
+        with closing(self._conn()) as c:
+            c.execute("UPDATE queue SET state=?, note=? WHERE id=? AND state=?", (APPROVED, note, item_id, RUNNING))
 
     def finish(self, item_id: int, state: str, run_id: str = "", result: str = "", note: str = "") -> None:
         with closing(self._conn()) as c:
