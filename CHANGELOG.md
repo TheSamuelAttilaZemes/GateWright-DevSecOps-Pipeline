@@ -6,7 +6,7 @@ config or behaviour).
 
 ## [Unreleased]
 
-## [0.7.5] - not released yet
+## [0.7.5] - 2026-12-22
 
 The third step of the 0.7 plan: tests to pick from, and the first pack of them.
 
