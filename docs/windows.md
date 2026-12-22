@@ -15,7 +15,7 @@
 
 `install.sh` is for Linux and macOS. On Windows use `install.ps1`:
 
-1. Install **Python 3.10 or newer** from python.org.
+1. Install **Python 3.11 or newer** from python.org.
 2. Install **Git for Windows** (https://git-scm.com/download/win). It includes **Git Bash**, which Gatewright
    uses to run job commands, so the same job files work on Linux, macOS and Windows.
 3. Run the installer from the Gatewright folder (no administrator rights needed):

@@ -30,6 +30,7 @@ gatewright run                                           # Gatewright's own pipe
 
 - [ ] `pytest` passes (skipped tests are fine if their reason applies to your machine)
 - [ ] `ruff check gatewright tests --select E,F,W --ignore E501` is clean
+- [ ] `python -m mypy` reports no issues ([type checking](docs/testing.md#type-checking))
 - [ ] `bandit -q -r gatewright -ll` reports nothing new
 - [ ] `shellcheck -s sh install.sh` is clean (if you touched the installer)
 - [ ] New behaviour has a test, ideally a real run rather than mocks ([docs/testing.md](docs/testing.md))

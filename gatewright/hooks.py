@@ -39,6 +39,7 @@ if ! command -v gatewright >/dev/null 2>&1; then
     exit 0
 fi
 echo "gatewright: running gate(s) {g} before push (skip with --no-verify)"
+unset GATEWRIGHT_PIPELINE   # always the project's own pipeline.yml
 exec gatewright run -g {g} -q
 """
 

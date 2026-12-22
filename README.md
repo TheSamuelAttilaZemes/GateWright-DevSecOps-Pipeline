@@ -77,7 +77,8 @@ Details: [architecture.md](docs/architecture.md).
 - **Local builds:** test any folder, archive or file on your computer, no git host needed (`o` in the TUI).
 
 - **Gates you choose:** commit → build → test → staging, each *enforced* (blocks later gates) or
-  *advisory* (records and continues). Run all of them, one gate, one category (dev/sec/ops) or one job.
+  *advisory* (records and continues). Run all of them, one gate, one category (dev/sec/ops, or [your own](docs/configuration.md#categories)), one job, or
+  [another pipeline file](docs/configuration.md#your-own-pipeline-files) (`-f nightly`).
 - **Human errors:** every finding gets a plain-language explanation, a fix, and the code with the
   failing line in red, in the terminal, the TUI and the reports. Your code's problems (red) are
   kept separate from tooling problems (orange: tool missing, timeout, out of memory...).
@@ -111,7 +112,7 @@ The complete guide is [docs/operating.md](docs/operating.md). In short:
 git clone https://github.com/TheSamuelAttilaZemes/GateWright-DevSecOps-Pipeline.git gatewright && cd gatewright
 sh install.sh                                                  # Linux, macOS
 # or from PyPI, on any system: pipx install "gatewright-pipeline[tools]"
-powershell -ExecutionPolicy Bypass -File install.ps1           # Windows (Python 3.10+, Git for Windows)
+powershell -ExecutionPolicy Bypass -File install.ps1           # Windows (Python 3.11+, Git for Windows)
 gatewright doctor                                              # what is missing, and how to install it here
 ```
 
@@ -282,7 +283,7 @@ The comment Gatewright left on the broken pull request, read back from GitHub:
 | Command | Does | Options |
 |---|---|---|
 | `gatewright init` | Write a starter pipeline | `--template python\|node\|docker`, `--force` |
-| `gatewright validate` | Check the configuration, name every problem | |
+| `gatewright validate` | Check the configuration, name every problem | `-f FILE` |
 | `gatewright doctor` | What is missing on this machine, and how to install it | |
 | `gatewright hw` | Detected hardware and the resource budget | `--json` |
 
@@ -290,10 +291,10 @@ The comment Gatewright left on the broken pull request, read back from GitHub:
 
 | Command | Does | Options |
 |---|---|---|
-| `gatewright run` | Run the pipeline | `-g GATES`, `-c dev,sec,ops`, `-j JOBS`, `--mode enforced\|advisory`, `--coverage [GATE=]N`, `--no-cache`, `--report md,html,pdf,sarif,junit`, `-v`, `-q`, `--dry-run`, `--local PATH`, `--pipeline auto\|own\|project\|template` |
+| `gatewright run` | Run the pipeline | `-f FILE` (another pipeline: `--file`), `-g GATES`, `-c CATEGORIES`, `-j JOBS`, `--mode enforced\|advisory`, `--coverage [GATE=]N`, `--no-cache`, `--report md,html,pdf,sarif,junit`, `-v`, `-q`, `--dry-run`, `--local PATH`, `--pipeline auto\|own\|project\|template` |
 | `gatewright plan` | What would run (the same as `run --dry-run`) | like `run` |
 | `gatewright rerun-failed [RUN]` | Re-run only what failed (also: `resume`) | `-v` |
-| `gatewright tui` | Terminal UI | `--local [PATH]`, `--pipeline ...` |
+| `gatewright tui` | Terminal UI | `-f FILE`, `--local [PATH]`, `--pipeline ...` |
 
 **Results**
 
@@ -363,7 +364,7 @@ More in [CONTRIBUTING.md](CONTRIBUTING.md#branches).
 
 ## Requirements
 
-- Python 3.10+ (installed for you by `install.sh` where possible)
+- Python 3.11+ (installed for you by `install.sh` where possible)
 - Optional: git (commit tracking), Docker (container jobs), Pango (PDF reports), and the tools your
   jobs call (the installer adds ruff, bandit, pytest, coverage and pip-audit)
 

@@ -82,8 +82,8 @@ def run_doctor(pipeline: Pipeline | None) -> list[Check]:
         detail += " · WSL"
     checks = [Check("os", osi.family != "unknown", detail,
                     "Unknown distribution: Gatewright still works, but install hints will be generic", required=False),
-              Check("python", sys.version_info >= (3, 10), sys.version.split()[0],
-                    "Gatewright needs Python 3.10 or newer (re-run install.sh, it installs a newer Python if needed)")]
+              Check("python", sys.version_info >= (3, 11), sys.version.split()[0],
+                    "Gatewright needs Python 3.11 or newer (re-run install.sh, it installs a newer Python if needed)")]
     git = shutil.which("git")
     checks.append(Check("git", bool(git), tool_version("git") if git else "not found (commit tracking and gate `requires` disabled)",
                         hint("git"), required=False))

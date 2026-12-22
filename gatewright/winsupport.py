@@ -115,7 +115,7 @@ def file_sddl(path: Path | str) -> str | None:  # pragma: no cover - Windows onl
     """The file's permissions (DACL) in SDDL form, or None if they can't be read."""
     import ctypes
     from ctypes import wintypes
-    advapi, kernel = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32")
+    advapi, kernel = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
     get = advapi.GetNamedSecurityInfoW
     get.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
                     ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
@@ -132,7 +132,7 @@ def file_sddl(path: Path | str) -> str | None:  # pragma: no cover - Windows onl
         if not conv(sd, 1, 4, ctypes.byref(text), None):
             return None
         try:
-            return ctypes.wstring_at(text.value)
+            return ctypes.wstring_at(text.value)  # type: ignore[arg-type]
         finally:
             kernel.LocalFree(text)
     finally:

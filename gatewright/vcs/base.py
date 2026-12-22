@@ -4,6 +4,8 @@ and a small JSON-over-HTTP client (urllib only, ETag-aware, human errors)."""
 
 from __future__ import annotations
 
+from typing import cast
+
 import fnmatch
 import hashlib
 import hmac
@@ -14,6 +16,8 @@ import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+
+from ..models import plain
 
 # Commit status states, as Gatewright names them. Each adapter maps them to its host's names.
 PENDING, RUNNING, SUCCESS, FAILURE, ERROR = "pending", "running", "success", "failure", "error"
@@ -71,6 +75,12 @@ class VCSEvent:
     from_fork: bool = False         # PR from another repository: never trusted automatically
     title: str = ""
     url: str = ""
+
+    def __post_init__(self) -> None:
+        # Anyone who can open a pull request chooses its title and branch name. They are shown in the terminal
+        # (queue, TUI, watcher log), so nothing a terminal would act on may stay in them (escape sequences can
+        # write to the clipboard or change the window title). Real branch names never contain such characters.
+        self.ref, self.author, self.title, self.url = plain(self.ref), plain(self.author), plain(self.title), plain(self.url)
 
     @property
     def key(self) -> str:
@@ -147,8 +157,8 @@ def cached_get(http: "Http", state: dict, url: str, params: dict | None = None, 
         if status == 304:
             data, more = state.get(f"body:{key}", []), state.get(f"more:{key}", False)
         else:
-            data = [data] if isinstance(data, dict) else data or []
-            data, more = [slim(x, shape) for x in data], 'rel="next"' in low.get("link", "")
+            items = [data] if isinstance(data, dict) else cast(list, data or [])
+            data, more = [slim(x, shape) for x in items], 'rel="next"' in low.get("link", "")
             if low.get("etag"):
                 state[f"etag:{key}"], state[f"body:{key}"], state[f"more:{key}"] = low["etag"], data, more
         out += data

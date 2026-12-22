@@ -15,6 +15,8 @@ then add a branch to `write_reports()` and the format name to the CLI help.
 
 from __future__ import annotations
 
+from typing import Any
+
 import html
 import json
 import os
@@ -142,7 +144,8 @@ MD_SUMMARY = MD_GATE + """\
 |---|---|
 | **Status** | {{ run.status|upper }} |
 | **Run** | `{{ run.run_id }}`{% if run.resumed_from %} (resumed from `{{ run.resumed_from }}`){% endif %} |
-| **Commit** | `{{ run.commit[:12] or 'not a git repo' }}`{% if run.branch %} on `{{ run.branch }}`{% endif %}{% if run.dirty %} (uncommitted changes){% endif %} |
+{% if run.pipeline_file %}| **Pipeline file** | `{{ run.pipeline_file }}` |
+{% endif %}| **Commit** | `{{ run.commit[:12] or 'not a git repo' }}`{% if run.branch %} on `{{ run.branch }}`{% endif %}{% if run.dirty %} (uncommitted changes){% endif %} |
 | **Started** | {{ run.started }} |
 | **Duration** | {{ run.duration|dur }} |
 | **Machine** | {{ run.hardware.get('hostname', '') }} · {{ run.hardware.get('distro', '') }} · profile `{{ run.profile }}` · {{ run.hardware.get('cpu_logical', '?') }} CPU · {{ ((run.hardware.get('mem_total', 0)) / 1073741824)|round(1) }} GB RAM |
@@ -319,6 +322,7 @@ def render_html(run: RunResult, diff: dict | None = None) -> str:
     parts.append(f"<h1>Gatewright Pipeline report — {h(run.pipeline)} {_pill(run.status.upper(), 's-' + run.status)}</h1>")
     hw = run.hardware
     rows = [("Run", f"<code>{h(run.run_id)}</code>" + (f" (resumed from <code>{h(run.resumed_from)}</code>)" if run.resumed_from else "")),
+            *([("Pipeline file", f"<code>{h(run.pipeline_file)}</code>")] if run.pipeline_file else []),
             ("Commit", f"<code>{h(run.commit[:12] or 'not a git repo')}</code> {h(run.branch)}" + (" (uncommitted changes)" if run.dirty else "")),
             ("Started", h(run.started)), ("Duration", _fmt_dur(run.duration)),
             ("Machine", f"{h(hw.get('hostname', ''))} · {h(hw.get('distro', ''))} · profile {h(run.profile)} · {hw.get('cpu_logical', '?')} CPU · "
@@ -355,11 +359,11 @@ def render_html(run: RunResult, diff: dict | None = None) -> str:
                 parts.append(f"<h3><code>{h(j.job_id)}</code> — {len(j.active_errors)} issue(s)</h3>")
                 parts.extend(_err_html(e) for e in j.active_errors)
 
-    sup = [e for e in run.all_errors() if e.suppressed]
-    if sup:
+    suppressed = [e for e in run.all_errors() if e.suppressed]
+    if suppressed:
         parts.append("<h2>Suppressed findings</h2><table><tr><th>Job</th><th>Location</th><th>Rule</th><th>Reason</th></tr>")
         parts.extend(f"<tr><td>{h(e.job_id)}</td><td><code>{h(e.location)}</code></td><td>{h(e.rule or '')}</td>"
-                     f"<td>{h(e.suppression_reason)}</td></tr>" for e in sup)
+                     f"<td>{h(e.suppression_reason)}</td></tr>" for e in suppressed)
         parts.append("</table>")
     if run.tool_versions:
         parts.append("<h2>Tool versions</h2><table><tr><th>Tool</th><th>Version</th></tr>" +
@@ -374,7 +378,7 @@ def write_pdf(html_text: str, path: Path) -> str | None:
     import io
     try:
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-            from weasyprint import HTML  # type: ignore
+            from weasyprint import HTML
     except ImportError:
         return "PDF export needs WeasyPrint: pip install weasyprint. Markdown and HTML reports were still written."
     except Exception as e:  # missing system libs (pango/gobject)
@@ -404,16 +408,16 @@ def export_sarif(run: RunResult) -> dict:
             by_tool.setdefault(e.tool or e.job_id, []).append(e)
     runs = []
     for tool, errs in by_tool.items():
-        rules = {}
+        rules: dict[str, dict[str, Any]] = {}
         results = []
         for e in errs:
             rid = e.rule or e.category
             rules.setdefault(rid, {"id": rid, "shortDescription": {"text": rid}, "help": {"text": e.hint or ""}})
-            res = {"ruleId": rid, "level": _SARIF_LEVEL.get(e.severity, "warning"),
+            res: dict[str, Any] = {"ruleId": rid, "level": _SARIF_LEVEL.get(e.severity, "warning"),
                    "message": {"text": e.human}, "partialFingerprints": {"gatewright/v1": e.fingerprint},
                    "properties": {"severity": e.severity, "job": e.job_id, "category": e.category}}
             if e.file:
-                loc = {"physicalLocation": {"artifactLocation": {"uri": e.file.replace(os.sep, "/")}}}
+                loc: dict[str, Any] = {"physicalLocation": {"artifactLocation": {"uri": e.file.replace(os.sep, "/")}}}
                 if e.line:
                     loc["physicalLocation"]["region"] = {"startLine": e.line}
                 res["locations"] = [loc]

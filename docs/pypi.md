@@ -12,7 +12,7 @@ pipx install "gatewright-pipeline[tools]"     # or: pip install, in a virtual en
 gatewright doctor                             # what is missing, and how to install it here
 ```
 
-Python 3.10 or newer. On Windows also Git for Windows. `[tools]` adds ruff, bandit, pytest, coverage and pip-audit.
+Python 3.11 or newer. On Windows also Git for Windows. `[tools]` adds ruff, bandit, pytest, coverage and pip-audit.
 
 ## Use
 

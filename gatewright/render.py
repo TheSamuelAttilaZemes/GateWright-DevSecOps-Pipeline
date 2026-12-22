@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 
-from rich.console import Group
+from rich.console import Group, RenderableType
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
@@ -62,7 +62,7 @@ def error_panel(e: JobError) -> Panel:
         head.append(f" {e.rule}", style="bold")
     if e.location:
         head.append(f"  {e.location}", style="underline")
-    body = [head, Text(""), Text(e.human, style="bold")]
+    body: list[RenderableType] = [head, Text(""), Text(e.human, style="bold")]
     if e.hint:
         t = Text("How to fix: ", style="bold green")
         t.append(e.hint, style="green")

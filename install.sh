@@ -5,7 +5,7 @@
 #   1. detects the OS / distribution (Kali, Debian, Ubuntu, Fedora, RHEL, Arch,
 #      openSUSE, Alpine, Void, Gentoo, NixOS, macOS, ... plus WSL)
 #   2. installs the system packages Gatewright needs with *that* package manager
-#      (Python >= 3.10 with venv, git, and the Pango libraries for PDF reports)
+#      (Python >= 3.11 with venv, git, and the Pango libraries for PDF reports)
 #   3. installs Gatewright into its own virtual environment, so it never touches the
 #      system Python (required on Kali/Debian/Ubuntu/Fedora/Arch: PEP 668)
 #   4. puts a `gatewright` command in ~/.local/bin and checks that it works
@@ -278,7 +278,7 @@ install_system_packages() {
             warn "or add them to configuration.nix, then re-run this script with --no-system."
             return 0 ;;
         unknown)
-            warn "Unknown distribution - skipping system packages. Make sure Python >= 3.10 (with venv) and git are installed."
+            warn "Unknown distribution - skipping system packages. Make sure Python >= 3.11 (with venv) and git are installed."
             return 0 ;;
     esac
     if [ "$PM" = "brew" ] && ! command -v brew >/dev/null 2>&1; then
@@ -320,8 +320,8 @@ install_system_packages() {
 }
 
 # ------------------------------------------------------------------ python
-py_ok() {  # usable: >= 3.10 and can create a venv with pip
-    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null || return 1
+py_ok() {  # usable: >= 3.11 and can create a venv with pip
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null || return 1
     "$1" -c 'import venv, ensurepip' 2>/dev/null || return 2
     return 0
 }
@@ -336,10 +336,10 @@ find_python() {
                 *) die "$PYTHON has no venv/ensurepip module. Install your distribution's python venv package." ;;
             esac
         fi
-        die "$PYTHON is too old: Gatewright needs Python >= 3.10."
+        die "$PYTHON is too old: Gatewright needs Python >= 3.11."
     fi
     _venv_missing=""
-    for _p in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python; do
+    for _p in python3.15 python3.14 python3.13 python3.12 python3.11 python3 python; do
         _path=$(command -v "$_p" 2>/dev/null) || continue
         _rc=0; py_ok "$_path" || _rc=$?
         if [ "$_rc" -eq 0 ]; then PYTHON="$_path"; return 0; fi
@@ -371,7 +371,7 @@ fi
 
 if ! find_python; then
     if [ "$DO_SYSTEM" -eq 1 ] && [ -n "$PY_EXTRA" ]; then
-        say "System Python is older than 3.10 - trying a newer Python package"
+        say "System Python is older than 3.11 - trying a newer Python package"
         for _pkg in $PY_EXTRA; do
             pm_install "$_pkg" >/dev/null 2>&1 || true
         done
@@ -379,7 +379,7 @@ if ! find_python; then
     if [ "$DRY_RUN" -eq 1 ] && [ -z "$PYTHON" ]; then
         PYTHON="python3"; warn "No usable Python yet (would be installed above)."
     else
-        find_python || die "No Python >= 3.10 with venv found. Install one (e.g. python3.12 + python3.12-venv) and re-run, or pass --python /path/to/python3.12."
+        find_python || die "No Python >= 3.11 with venv found. Install one (e.g. python3.12 + python3.12-venv) and re-run, or pass --python /path/to/python3.12."
     fi
 fi
 ok "Python: $PYTHON ($("$PYTHON" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null || echo '?'))"

@@ -89,7 +89,7 @@ class Job:
     gate: str
     run: str
     name: str = ""
-    category: str = "dev"            # dev | sec | ops
+    category: str = "dev"            # a category id from pipeline.yml `categories:` (default dev | sec | ops)
     needs: list[str] = field(default_factory=list)
     parser: dict = field(default_factory=lambda: {"type": "generic"})
     cpu: float = 1.0
@@ -166,6 +166,27 @@ class Gate:
 
 
 @dataclass
+class Category:
+    """A group of jobs to pick per run (`gatewright run -c`, TUI checkboxes). Defined by `categories:` in
+    pipeline.yml; without it the categories are dev, sec and ops."""
+    id: str
+    title: str = ""
+    description: str = ""
+    colour: str = ""                 # a Rich colour name or #rrggbb; empty: the terminal's default
+
+    @property
+    def label(self) -> str:
+        return self.title or self.id
+
+
+DEFAULT_CATEGORIES = (
+    Category("dev", "Dev", "Does it work? Lint, compile, unit tests, coverage", "cyan"),
+    Category("sec", "Sec", "Is it safe? Secret scan, SAST, vulnerable dependencies, image scan", "magenta"),
+    Category("ops", "Ops", "Can it be shipped and run? Packaging, smoke tests, deploy, health checks", "yellow"),
+)
+
+
+@dataclass
 class PolicyRule:
     """`metric op value`, e.g. findings.critical == 0. Evaluated per gate or per run."""
     id: str
@@ -195,6 +216,9 @@ class Pipeline:
     environments: dict = field(default_factory=dict)   # deploy targets (deploy.py)
     coverage: CoverageRule | None = None               # minimum coverage for the whole run
     keep_runs: int = 0                                 # delete older runs after each run (0: keep all)
+    categories: list[Category] = field(default_factory=lambda: list(DEFAULT_CATEGORIES))
+    file: str = ""                                     # chosen with -f (pipeline_files.label); "": pipeline.yml
+    warnings: list[str] = field(default_factory=list)  # about the file itself; every run repeats them
 
     def gate(self, gid: str) -> Gate | None:
         return next((g for g in self.gates if g.id == gid), None)
@@ -204,6 +228,9 @@ class Pipeline:
 
     def job(self, jid: str) -> Job | None:
         return next((j for j in self.jobs if j.id == jid), None)
+
+    def category(self, cid: str) -> Category | None:
+        return next((c for c in self.categories if c.id == cid), None)
 
 
 @dataclass
@@ -265,6 +292,7 @@ class JobResult:
     peak_cpu: float = 0.0
     note: str = ""
     cache_key: str = ""
+    definition: str = ""             # Job.definition_hash() at the time of the run
     tool_version: str = ""
 
     @property
@@ -297,6 +325,7 @@ class GateResult:
     policy: list[dict] = field(default_factory=list)  # evaluated policy rules
     duration: float = 0.0
     note: str = ""
+    partial: str = ""                # why this gate proves nothing about the commit, e.g. only some of its jobs ran
 
     @property
     def ok(self) -> bool:
@@ -305,7 +334,8 @@ class GateResult:
     def to_dict(self) -> dict:
         return {
             "gate": self.gate, "mode": self.mode, "status": self.status,
-            "duration": self.duration, "note": self.note, "policy": self.policy,
+            "duration": self.duration, "note": self.note, "partial": self.partial,
+            "policy": self.policy,
             "jobs": [j.to_dict() for j in self.jobs],
         }
 
@@ -313,7 +343,7 @@ class GateResult:
     def from_dict(cls, d: dict) -> "GateResult":
         return cls(
             gate=d["gate"], mode=d["mode"], status=d["status"], duration=d.get("duration", 0),
-            note=d.get("note", ""), policy=d.get("policy", []),
+            note=d.get("note", ""), partial=d.get("partial", ""), policy=d.get("policy", []),
             jobs=[JobResult.from_dict(j) for j in d.get("jobs", [])],
         )
 
@@ -336,6 +366,7 @@ class RunResult:
     selection: dict = field(default_factory=dict)
     artifact_dir: str = ""
     resumed_from: str = ""
+    pipeline_file: str = ""          # Pipeline.file: "" is the project's own pipeline.yml
     duration: float = 0.0
     policy: list[dict] = field(default_factory=list)   # run-level policy results
     warnings: list[str] = field(default_factory=list)

@@ -105,7 +105,9 @@ gatewright promote 20261122-091414-b33b --to production --yes
 Before deploying, Gatewright checks **all** of the following and lists every reason it refuses:
 
 - the run did not fail
-- every gate in `requires` passed in that run
+- it was made with the project's own `pipeline.yml`, not with [another file](configuration.md#your-own-pipeline-files)
+- every gate in `requires` passed in that run, with all of its jobs, for the run's own commit (not with results that
+  `rerun-failed` reused from another commit)
 - the run was successfully deployed to every environment in `after`
 - the artifact still matches its checksums
 - the signature is valid and trusted (if `require_signature` or `signing.required`)
@@ -116,7 +118,8 @@ Before deploying, Gatewright checks **all** of the following and lists every rea
 
 After `deploy` succeeds, `verify` runs (if set). If it fails and `auto_rollback` is on, Gatewright
 redeploys the artifact that was live before, and verifies that too. The failed deployment is
-recorded as `rolled_back` with the reason. Without `auto_rollback` it is `verify_failed`, and the new
+recorded as `rolled_back` with the reason. If the old artifact was changed, is gone or can't be deployed either, nothing
+is rolled back: the deployment is `verify_failed` and says so. Without `auto_rollback` it is `verify_failed`, and the new
 (broken) version stays live for you to decide.
 
 ### Roll back by hand

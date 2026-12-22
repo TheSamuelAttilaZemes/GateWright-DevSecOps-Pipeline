@@ -14,7 +14,7 @@ What the installer does:
 
 1. **Detects the OS and distribution** from `/etc/os-release`. If it doesn't know the distribution,
    it checks `ID_LIKE`, then which package manager exists. It also notices WSL.
-2. **Installs system packages with that package manager.** It needs Python ≥ 3.10 with `venv`, git,
+2. **Installs system packages with that package manager.** It needs Python ≥ 3.11 with `venv`, git,
    and the Pango libraries for PDF reports:
 
    | Family | Distributions (examples) | Package manager |
@@ -29,7 +29,7 @@ What the installer does:
    | nixos | NixOS | prints a `nix-shell -p ...` line (NixOS is declarative) |
    | macos | macOS | Homebrew |
 
-   If the system Python is older than 3.10 (e.g. RHEL 8), it tries `python3.12`/`python3.11` packages.
+   If the system Python is older than 3.11 (e.g. RHEL 8), it tries `python3.12`/`python3.11` packages.
    If the PDF libraries can't be installed, everything else still works.
 3. **Installs Gatewright into its own virtual environment** at `~/.local/share/gatewright/venv`. It never touches
    the system Python, which most current distributions protect (PEP 668: Kali, Debian 12+, Ubuntu 23.04+,
@@ -43,7 +43,7 @@ Options:
 |---|---|
 | `-y`, `--yes` | Don't ask before installing system packages |
 | `-n`, `--dry-run` | Print every command, change nothing |
-| `--no-system` | Skip system packages (Python ≥ 3.10 and git already installed) |
+| `--no-system` | Skip system packages (Python ≥ 3.11 and git already installed) |
 | `--no-pdf` | Skip the PDF libraries |
 | `--no-tools` | Don't install ruff, bandit, pytest, coverage, pip-audit |
 | `--with-docker` | Also install Docker (Podman on RHEL-likes other than Fedora) |
@@ -56,7 +56,7 @@ system packages. Without either, it tells you what to run as root.
 
 ### Windows
 
-See [windows.md](windows.md#installing-on-windows). In short: Python 3.10+, Git for Windows, then
+See [windows.md](windows.md#installing-on-windows). In short: Python 3.11+, Git for Windows, then
 `pipx install ".[tools]"`.
 
 ### For development
@@ -112,6 +112,7 @@ gatewright show --job sast --all        # including suppressed findings
 gatewright history                      # previous runs
 gatewright diff                         # new / fixed findings vs the previous run
 gatewright rerun-failed                 # fix something, re-run only what failed
+gatewright run -f nightly               # another pipeline: .gatewright/pipelines/nightly.yml
 gatewright report -f pdf                # regenerate a report format
 gatewright verify                       # check the artifact's checksums
 gatewright baseline create --reason "legacy code, ticket #42" --days 60

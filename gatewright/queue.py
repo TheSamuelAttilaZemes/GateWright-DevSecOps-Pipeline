@@ -14,6 +14,9 @@ commit, even if the branch has moved on since (a later push becomes a new item).
 
 from __future__ import annotations
 
+import builtins
+from typing import cast
+
 import json
 import sqlite3
 import time
@@ -121,14 +124,14 @@ class Queue:
             except Exception:
                 c.execute("ROLLBACK")
                 raise
-            return self.get(cur.lastrowid), older
+            return self.get(cast(int, cur.lastrowid)), older
 
     def get(self, item_id: int) -> QueueItem | None:
         with closing(self._conn()) as c:
             r = c.execute("SELECT * FROM queue WHERE id=?", (item_id,)).fetchone()
         return self._item(r) if r else None
 
-    def list(self, states: tuple[str, ...] | None = None, limit: int = 50) -> list[QueueItem]:
+    def list(self, states: tuple[str, ...] | None = None, limit: int = 50) -> builtins.list[QueueItem]:
         with closing(self._conn()) as c:
             if states:
                 rows = c.execute(f"SELECT * FROM queue WHERE state IN ({','.join('?' * len(states))}) "  # nosec B608
@@ -150,7 +153,9 @@ class Queue:
             c.execute("UPDATE queue SET state=?, decided_by=?, decided_at=?, note=? WHERE id=?",
                       (to, by, _now(), note, item_id))
             c.execute("COMMIT")
-        return self.get(item_id)
+        item = self.get(item_id)
+        assert item is not None   # it was just updated under the lock
+        return item
 
     def approve(self, item_id: int, by: str) -> QueueItem:
         """Approve a pending item: the watcher will run exactly its commit."""
@@ -164,7 +169,7 @@ class Queue:
         with closing(self._conn()) as c:
             return c.execute("SELECT COALESCE(MAX(id), 0) FROM queue").fetchone()[0]
 
-    def close_missing(self, open_prs: set[int], up_to: int) -> list[QueueItem]:
+    def close_missing(self, open_prs: set[int], up_to: int) -> builtins.list[QueueItem]:
         """Retire pending items (id <= up_to) of pull requests that are no longer open."""
         with closing(self._conn()) as c:
             c.execute("BEGIN IMMEDIATE")

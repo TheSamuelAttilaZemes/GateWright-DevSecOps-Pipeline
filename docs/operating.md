@@ -22,7 +22,7 @@ A walk through daily use, from installing to reading results. Every option is in
                 dev sec ops       dev sec ops     dev sec ops    reports, checksums, signature
 ```
 
-- A **job** is one command: a linter, a scanner, the tests. Its category is `dev`, `sec` or `ops`.
+- A **job** is one command: a linter, a scanner, the tests. Its category is `dev`, `sec` or `ops`, or one of your own ([categories](configuration.md#categories)).
 - A **gate** is a group of jobs. *Enforced*: if it fails, later gates are blocked. *Advisory*: it only records.
 - A **run** goes through the gates and leaves an **artifact**: logs, reports, checksums, what was tested.
 
@@ -42,7 +42,7 @@ A walk through daily use, from installing to reading results. Every option is in
 | System | Command, in the Gatewright folder |
 |---|---|
 | Linux, macOS | `sh install.sh` (`--dry-run` shows what it would do) |
-| Windows | `powershell -ExecutionPolicy Bypass -File install.ps1` (needs Python 3.10+ and Git for Windows) |
+| Windows | `powershell -ExecutionPolicy Bypass -File install.ps1` (needs Python 3.11+ and Git for Windows) |
 | No internet | see [tips.md](tips.md#install-without-internet) |
 
 Then open a new terminal and check the machine:

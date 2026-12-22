@@ -62,6 +62,29 @@ def collect_outputs(root: str, run_dir: Path, job_id: str, patterns: list[str]) 
     return copied
 
 
+def restore(source: Path, run_dir: Path, job_id: str) -> bool:
+    """Copy a job's files and log from the run that made them (`source`), for a cached or reused result: this run's
+    artifact must hold everything its manifest lists. False if a file is gone or changed since: run the job again."""
+    source, run_dir = long_path(source), long_path(run_dir)
+    out, log = f"out/{job_id}/", f"logs/{job_id}.log"
+    try:
+        lines = (source / "checksums.sha256").read_text(encoding="utf-8").splitlines()
+        for digest, _, rel in (line.partition("  ") for line in lines):
+            if rel != log and not rel.startswith(out):
+                continue
+            if ".." in rel.split("/"):
+                raise OSError(f"unsafe path {rel}")
+            target = run_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / rel, target)
+            if sha256_file(target) != digest:
+                raise OSError(f"{rel} was changed")
+    except (OSError, UnicodeDecodeError):
+        shutil.rmtree(run_dir / "out" / job_id, ignore_errors=True)
+        return False
+    return True
+
+
 def write_manifest(run: RunResult, run_dir: Path) -> Path:
     """Write manifest.json: the full RunResult plus Gatewright's version."""
     data = {"gatewright_version": __version__, "schema": 1, **run.to_dict()}

@@ -23,7 +23,7 @@ def test_valid_pipeline(project):
 
 @pytest.mark.parametrize("jobs, expected", [
     ('jobs:\n  - {id: a, gate: commit, run: "true", colour: red}', "unknown key"),
-    ('jobs:\n  - {id: a, gate: commit, run: "true", category: qa}', "must be one of"),
+    ('jobs:\n  - {id: a, gate: commit, run: "true", category: qa}', "unknown category 'qa'. Known categories: dev, sec, ops"),
     ('jobs:\n  - {id: a, gate: deploy, run: "true"}', "unknown gate 'deploy'"),
     ('jobs:\n  - {id: a, gate: commit}', "missing required key: 'run'"),
     ('jobs:\n  - {id: a, gate: commit, run: "true", needs: [zz]}', "needs unknown job 'zz'"),

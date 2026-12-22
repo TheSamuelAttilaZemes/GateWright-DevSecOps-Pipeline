@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, cast
 
 from . import artifacts, cleanup, history as hist, policy as pol, reports
 from .baseline import Baseline
@@ -57,7 +57,7 @@ class Selection:
     can repeat exactly the same run.
     """
     gates: list[str] | None = None        # None = all enabled gates
-    categories: list[str] | None = None   # dev / sec / ops
+    categories: list[str] | None = None   # category ids from pipeline.yml (default: dev / sec / ops)
     jobs: list[str] | None = None         # explicit job ids (dependencies are added)
     use_cache: bool = True
     mode_override: str | None = None      # force every gate to enforced/advisory
@@ -105,16 +105,18 @@ def git_info(root: str) -> tuple[str, str, bool]:
     Git is optional: without it runs work, but commit tracking and gate
     `requires` (which needs a commit to look up earlier runs) are disabled.
     """
-    def git(*args: str) -> str:
+    def git(*args: str) -> str | None:
         try:
-            return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,  # nosec B603 B607
-                                  timeout=10, check=False).stdout.strip()
+            p = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,  # nosec B603 B607
+                               encoding="utf-8", errors="replace", timeout=10, check=False)
         except (OSError, subprocess.SubprocessError):
-            return ""
+            return None
+        return p.stdout.strip() if p.returncode == 0 else None
     commit = git("rev-parse", "--verify", "-q", "HEAD")   # without --verify: "HEAD" in a repository without commits
     if not commit:
         return "", "", False
-    return commit, git("rev-parse", "--abbrev-ref", "HEAD"), bool(git("status", "--porcelain", "--", "."))
+    changes = git("status", "--porcelain", "--", ".")     # None (e.g. too slow): don't claim that nothing changed
+    return commit, git("rev-parse", "--abbrev-ref", "HEAD") or "", changes is None or bool(changes)
 
 
 def new_run_id() -> str:
@@ -176,13 +178,19 @@ class Engine:
             ids = with_dependencies(set(sel.jobs), self.p.jobs)
             jobs = [j for j in self.p.jobs if j.id in ids]
         if sel.categories:
+            unknown = [c for c in sel.categories if not self.p.category(c)]
+            if unknown:
+                raise ValueError(f"Unknown categor{'y' if len(unknown) == 1 else 'ies'}: {', '.join(unknown)}. "
+                                 f"Available: {', '.join(c.id for c in self.p.categories)}")
             keep = {j.id for j in jobs if j.category in sel.categories}
             keep = with_dependencies(keep, jobs)
             jobs = [j for j in jobs if j.id in keep]
         return jobs
 
     def _mode(self, gid: str, sel: Selection) -> str:
-        return sel.mode_override or self.p.gate(gid).mode
+        gate = self.p.gate(gid)
+        assert gate is not None   # only ids from the pipeline get here
+        return sel.mode_override or gate.mode
 
     # ------------------------------------------------------------------ plan
     def plan(self, sel: Selection | None = None) -> Plan:
@@ -196,11 +204,12 @@ class Engine:
         rules = self.rules(sel)
         gate_ids = [g for g in [gg.id for gg in self.p.gates] if any(j.gate == g for j in jobs)]
         commit, _, _ = git_info(self.root)
-        warnings = self._coverage_warnings(rules, gates, jobs)
+        warnings = [*self.p.warnings, *self._coverage_warnings(rules, gates, jobs)]
+        complete = {g for g in gate_ids if not self._left_out(g, jobs)}
         planned = []
         for gid in gate_ids:
             gj = [j for j in jobs if j.gate == gid]
-            reason = self._requires_problem(gid, gate_ids, commit)
+            reason = self._requires_problem(gid, complete, commit)
             planned.append(PlannedGate(gid, self._mode(gid, sel), levels(gj), reason,
                                        self._coverage_min(rules, gid)))
             for j in gj:
@@ -235,17 +244,25 @@ class Engine:
                            "so full runs will fail (or set `missing: ignore`)")
         return out
 
-    def _requires_problem(self, gid: str, gates_in_run: list[str], commit: str) -> str:
+    def _left_out(self, gid: str, jobs: list[Job]) -> str:
+        """Which part of a gate the selection leaves out ("" if it is complete)."""
+        every, chosen = self.p.jobs_in(gid), sum(1 for j in jobs if j.gate == gid)
+        return f"only {chosen} of its {len(every)} jobs were selected" if chosen < len(every) else ""
+
+    def _requires_problem(self, gid: str, passed_now: set[str], commit: str) -> str:
+        """Why `gid` may not run yet. `passed_now`: gates that passed completely in this run (dry run: that will run)."""
         g = self.p.gate(gid)
+        assert g is not None   # only ids from the pipeline get here
         missing = []
         for req in g.requires:
-            if req in gates_in_run:
+            if req in passed_now:
                 continue
-            if not commit or not self.history.gate_passed(req, commit):
+            if not commit or not self.history.gate_passed(req, commit, self.p.file):
                 missing.append(req)
         if missing:
             return (f"gate `{gid}` requires gate(s) {', '.join(missing)} to have passed for this commit"
-                    f"{' (' + commit[:8] + ')' if commit else ''}; run them first or include them in this run")
+                    f"{' (' + commit[:8] + ')' if commit else ''} with all of their jobs; run them first or include "
+                    "them in this run")
         return ""
 
     # ------------------------------------------------------------------ run
@@ -274,18 +291,21 @@ class Engine:
                         started=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         commit=commit, branch=branch, dirty=dirty, profile=profile, hardware=hw.to_dict(),
                         selection=sel.to_dict(), artifact_dir=str(run_dir),
-                        resumed_from=resume_from.run_id if resume_from else "")
+                        resumed_from=resume_from.run_id if resume_from else "", pipeline_file=self.p.file)
+        run.warnings.extend(self.p.warnings)
 
         secrets = SecretStore(self.data_root, enabled=self.trusted)
         # an untrusted commit must not bring the list of its own findings to ignore
         baseline = Baseline(self.root if self.trusted else self.data_root)
-        cache = Cache(self.root, cache_dir=Path(self.data_root) / ".gatewright" / "cache")
+        cache_dir = Path(self.data_root) / ".gatewright" / "cache"
+        cache = Cache(self.root, cache_dir=cache_dir if self.trusted else cache_dir / "untrusted")
         run.warnings.extend(secrets.warnings + baseline.warnings)
         reuse: dict[str, JobResult] = {}
         if resume_from:
             if resume_from.commit and resume_from.commit != commit:
                 run.warnings.append(f"resuming run {resume_from.run_id} made on commit {resume_from.commit[:8]}, "
-                                    f"but HEAD is now {commit[:8]}; passed jobs are reused anyway")
+                                    f"but HEAD is now {commit[:8]}; passed jobs are reused, so gates "
+                                    "with reused jobs don't count for `requires` and `promote`")
             reuse = {j.job_id: j for j in resume_from.all_jobs() if j.status in (PASSED, WARN, CACHED, REUSED)}
 
         gate_partial, run_partial = self._partial(sel, gates)
@@ -294,13 +314,14 @@ class Engine:
                                     "jobs": {g: [j.id for j in jobs if j.gate == g] for g in gate_ids}})
 
         done: dict[str, JobResult] = {}
+        passed: set[str] = set()       # gates of this run that count for `requires`
         stop_reason = ""
         for gid in gate_ids:
             gjobs = [j for j in jobs if j.gate == gid]
             gres = GateResult(gate=gid, mode=self._mode(gid, sel))
             g_t0 = time.monotonic()
             self.on_event("gate_start", {"gate": gid, "mode": gres.mode, "jobs": [j.id for j in gjobs]})
-            req = self._requires_problem(gid, gate_ids, commit)
+            req = self._requires_problem(gid, passed, commit)
             if req and gres.mode == "advisory":
                 run.warnings.append(req)
                 req = ""
@@ -317,21 +338,31 @@ class Engine:
                 continue
 
             def run_one(job: Job, handle: JobHandle) -> JobResult:
+                log_file, definition = str(run_dir / "logs" / f"{job.id}.log"), job.definition_hash()
+
+                def restored(r: JobResult) -> bool:
+                    """Its files are in this run's artifact now."""
+                    ok = bool(r.log_file) and artifacts.restore(Path(r.log_file).parent.parent, run_dir, job.id)
+                    r.log_file = log_file
+                    return ok
                 if job.id in reuse:
                     r = JobResult.from_dict(reuse[job.id].to_dict())
-                    r.status, r.note = REUSED, f"from run {resume_from.run_id}"
-                    return r
+                    if r.definition in ("", definition) and restored(r):     # else the job was edited, or its files are gone
+                        r.status, r.note = REUSED, f"from run {cast(RunResult, resume_from).run_id}"
+                        return r
                 key = ""
                 if sel.use_cache and job.cache and not job.image:
                     key = cache.key(job, tool_version(job.tool_name, self.root))
                     hit = cache.get(job, key)
-                    if hit:
+                    if hit and restored(hit):
+                        cache.put(job, key, hit)     # now with the files of this run: the old one may be cleaned up
                         hit.status, hit.note, hit.duration = CACHED, "inputs unchanged", 0.0
                         return hit
                 res = execute(job, root=self.root, run_id=run_id, out_dir=str(run_dir / "out" / job.id),
-                              log_file=str(run_dir / "logs" / f"{job.id}.log"), secrets=secrets, handle=handle,
+                              log_file=log_file, secrets=secrets, handle=handle,
                               on_log=lambda jid, line: self.on_event("job_log", {"job_id": jid, "line": line}),
                               suppress=baseline.apply, nice=budget.nice)
+                res.definition = definition
                 res.outputs = artifacts.collect_outputs(self.root, run_dir, job.id, job.outputs)
                 if res.outputs:   # copied files go into the artifact too: mask secrets in them
                     mask_output_files(str(run_dir / "out" / job.id), secrets)
@@ -347,6 +378,9 @@ class Engine:
             # a cancelled gate gets no policy verdict: it is "cancelled", not failed for missing coverage
             gres.policy = [] if self.stop.is_set() else pol.evaluate(rules, gres.jobs, gid, gate_partial)
             gres.status = self._gate_status(gres)
+            gres.partial = self._left_out(gid, jobs) or self._old_results(gres, resume_from, commit)
+            if gres.status in (PASSED, WARN) and not gres.partial:
+                passed.add(gid)
             gres.duration = round(time.monotonic() - g_t0, 2)
             if gres.status == FAILED and gres.mode == "enforced":
                 stop_reason = f"enforced gate `{gid}` failed"
@@ -357,8 +391,8 @@ class Engine:
         for s, e in baseline.expired_hits:
             run.warnings.append(f"suppression for `{e.location or e.rule}` expired on {s.expires} "
                                 f"({s.reason}); the finding is active again")
-        run.tool_versions = {self.p.job(j.job_id).tool_name: j.tool_version for j in run.all_jobs()
-                             if j.tool_version and self.p.job(j.job_id)}
+        run.tool_versions = {job.tool_name: j.tool_version for j in run.all_jobs()
+                             if j.tool_version and (job := self.p.job(j.job_id))}
         run.status = self._run_status(run)
         if not jobs:
             run.status = SKIPPED
@@ -377,6 +411,16 @@ class Engine:
         self.finalize(run)
         self.on_event("run_end", {"run": run})
         return run
+
+    @staticmethod
+    def _old_results(g: GateResult, resumed: RunResult | None, commit: str) -> str:
+        """Why reused results of a gate say nothing about this commit ("" if they do)."""
+        if not resumed or not any(j.status == REUSED for j in g.jobs):
+            return ""
+        if resumed.commit != commit:
+            return f"it reuses results from commit {resumed.commit[:8] or 'n/a'}"
+        before = next((o.partial for o in resumed.gates if o.gate == g.gate), "")
+        return before if before.startswith("it reuses") else ""
 
     @staticmethod
     def _gate_status(g: GateResult) -> str:
@@ -409,7 +453,7 @@ class Engine:
         The diff against the previous run is computed *before* saving this run.
         """
         run_dir = Path(run.artifact_dir)
-        prev = self.history.load("last")
+        prev = self.history.load("last", self.p.file)     # another pipeline has other jobs
         diff = None
         if prev and prev.run_id != run.run_id:
             d = hist.diff(prev, run)
@@ -453,5 +497,8 @@ class Engine:
         prev = self.history.load(run_id)
         if not prev:
             raise ValueError(f"No run found{' with id ' + run_id if run_id else ''}.")
+        if prev.pipeline_file != self.p.file:
+            raise ValueError(f"Run {prev.run_id} was made with {prev.pipeline_file or 'pipeline.yml'}, but "
+                             f"{self.p.file or 'pipeline.yml'} is open; its results can't be mixed.")
         sel = Selection.from_dict(prev.selection)
         return self.run(sel, resume_from=prev)

@@ -49,6 +49,9 @@ Dates are from the [changelog](../CHANGELOG.md). Planning and the versions befor
 | 0.6.2 | Coverage minimums per gate and per run, chosen by each project |
 | 0.7.0 | First run on real Windows 11; Linux in WSL, real Docker, nine real distributions, real GitHub, Gitea, Forgejo and GitLab; local builds; run cleanup, deployment lock, ssh-agent signing; security fixes |
 | 0.7.1 | Real GitHub: webhooks, a fork, a very large repository; rate limits; first tagged release |
+| 0.7.2 | Python 3.14 and 3.15; prepared for PyPI without tokens (Trusted Publishing); source-available license |
+| 0.7.3 | Your own categories (`categories:`); Python 3.11+; type checking; CI runs Gatewright on itself; snippets only from inside the project; git host text can't act on the terminal |
+| 0.7.4 | First version on PyPI; your own pipeline files (`-f`, `.gatewright/pipelines/`, `include:`); safe YAML loading with line numbers; bug hunt: gates that proved less than they said, artifacts without their cached files, automatic rollback |
 
 ## Design decisions
 
@@ -81,9 +84,36 @@ Dates are from the [changelog](../CHANGELOG.md). Planning and the versions befor
 - Output of tested code can't control the terminal.
 - `rollback --to` accepts only runs that were live in that environment; one deployment per environment at a time.
 - Archives can't write outside their folder, create links, or unpack without limit.
+- Code snippets are read only from regular files inside the project, after following symlinks: a tool's output can't
+  bring another file's lines into the reports.
+- Text from the git host (pull request titles, branch names, authors) is cleaned of terminal control sequences when it
+  arrives and shown as plain text, never as markup.
+- A gate counts for `requires` and `promote` only with all of its jobs, for this commit, from the project's own pipeline
+  file. Runs with `-f` can't be promoted.
+- A cached or reused result brings its files into the artifact, checked against the checksums of the run they come from.
+  Untrusted commits have a cache of their own.
+- Pipeline files are data: no tags, limited size and aliases, no double keys. `include:` can't leave the project or the
+  file's own folder, also through links.
+- An automatic rollback checks the artifact like a rollback by hand.
 - Gate names in hooks and refs in release notes are validated; webhooks need a valid signature and length.
 
 ## Roadmap
+
+**The 0.7 line: more tests and more customisation.** You decide what a pipeline is (its stages, its files, the tests in
+it), and Gatewright ships tests you can pick from. This is the base the later versions build on. Each step keeps the
+rules in [CONTRIBUTING.md](../CONTRIBUTING.md): 100% coverage, a regression test for every fix, docs with the code.
+
+| Version | Goal | Status |
+|---|---|---|
+| 0.7.3 | **Your own categories** instead of the fixed dev/sec/ops; Python 3.11+; type checking; Gatewright runs its own pipeline in CI; injection-safety review of Gatewright itself | Done |
+| 0.7.4 | **Your own pipeline files:** `-f FILE`, named pipelines in `.gatewright/pipelines/`, `include:` to reuse job files, safe loading with clear errors | Done |
+| 0.7.5 | **A test library you pick from:** test packs shipped with Gatewright, `gatewright tests list/show/add`, a picker in the TUI, saved presets; the first pack is **Dev** (types, code health, dependencies, licences, integration and contract tests, build checks, repo hygiene) | Planned |
+| 0.7.6 | **Ops pack:** container checks, start-up and health in a throwaway container, configuration, infrastructure as code, database migrations, deploy dry-run and rollback, observability | Planned |
+| 0.7.7 | **Injection pack**, then the rest of the OWASP Top 10:2025, every finding tagged with its OWASP id | Planned |
+| 0.7.8 | **UAT and resilience packs:** acceptance and browser tests, load and chaos tests against allowlisted targets only | Planned |
+| 0.7.9 | Each pack proven on a project that fails on purpose; release candidate for 0.8 | Planned |
+
+After the 0.7 line:
 
 | Version | Planned |
 |---|---|

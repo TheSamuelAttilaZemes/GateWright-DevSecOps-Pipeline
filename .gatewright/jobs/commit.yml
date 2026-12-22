@@ -21,6 +21,19 @@ jobs:
     inputs: ["**/*.py"]
     timeout: 120
 
+  - id: types
+    name: Type check (mypy)
+    gate: commit
+    category: dev
+    # settings in pyproject.toml ([tool.mypy]): Linux is the reference platform, as for coverage
+    run: python -m mypy --no-error-summary
+    parser: mypy
+    tool: mypy
+    fail_on: medium          # every type error fails the commit gate
+    inputs: ["gatewright/**/*.py", "pyproject.toml"]
+    resources: {cpu: 1, mem: 1GB}
+    timeout: 600
+
   - id: secrets-scan
     name: Secret scan (gitleaks)
     gate: commit

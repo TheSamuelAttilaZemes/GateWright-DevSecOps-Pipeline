@@ -16,6 +16,8 @@ written outside the target folder, links are not created, and sizes are limited.
 
 from __future__ import annotations
 
+from typing import cast
+
 import hashlib
 import os
 import re
@@ -29,9 +31,10 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from . import templates
-from .config import GATEWRIGHT_DIR, load_pipeline, load_yaml_text
+from .config import ConfigError, job_files, load_pipeline, read_pipeline
 from .locks import Locked, file_lock
 from .models import Pipeline
+from .pipeline_files import GATEWRIGHT_DIR, default_file
 from .platform_info import detect as detect_os
 from .watch import remove_tree
 from .winsupport import long_path
@@ -227,16 +230,21 @@ def unpack(path: Path, dest: Path) -> tuple[Path, int]:
 
 
 # ---------------------------------------------------------------- pipelines
-def _adopt(source: Path, store: Path) -> None:
-    """Copy a project's pipeline into the store, without the settings that belong to that project."""
-    data = load_yaml_text((source / GATEWRIGHT_DIR / "pipeline.yml").read_text(encoding="utf-8"))
+def _adopt(source: Path, store: Path, file: str = "") -> None:
+    """Copy a project's pipeline (`file`: chosen with -f) and its job files into the store, without the settings that
+    belong to that project. Raises ConfigError."""
+    pfile = source / file if file else default_file(source)
+    data, files, jobs_dir = read_pipeline(pfile), cast(list[Path], []), source / GATEWRIGHT_DIR / "jobs"
     if isinstance(data, dict):
-        data = {k: v for k, v in data.items() if k not in PROJECT_ONLY}
+        files, problems = job_files(source, pfile, data)
+        if problems:
+            raise ConfigError([f"{pfile.name}: {p}" for p in problems])
+        data = {k: v for k, v in data.items() if k not in (*PROJECT_ONLY, "include")}
     (store / GATEWRIGHT_DIR / "pipeline.yml").write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
                                                          encoding="utf-8")
-    jobs = source / GATEWRIGHT_DIR / "jobs"
-    for f in sorted([*jobs.glob("*.yml"), *jobs.glob("*.yaml")]):
-        (store / GATEWRIGHT_DIR / "jobs" / f.name).write_bytes(f.read_bytes())
+    for i, f in enumerate(files):       # included files can have the same name in different folders
+        name = f.name if f.parent == jobs_dir else f"include-{i:03}-{f.name}"
+        (store / GATEWRIGHT_DIR / "jobs" / name).write_bytes(f.read_bytes())
 
 
 def has_pipeline(folder: Path) -> bool:
@@ -298,8 +306,11 @@ def _prepare(path: Path, kind: str, mode: str, project: Pipeline | None, store: 
         templates.write(store, name, path.name)
         what = f"the {name} template"
     else:
-        _adopt(root if mode == "own" else Path(project.root), store)
-        what = "its own pipeline" if mode == "own" else f"the pipeline of {project.name}"
+        if mode == "own":
+            _adopt(root, store)
+        else:
+            _adopt(Path(cast(Pipeline, project).root), store, cast(Pipeline, project).file)
+        what = "its own pipeline" if mode == "own" else f"the pipeline of {cast(Pipeline, project).name}"
     pipe = load_pipeline(store)
     pipe.root = str(root)
     note = f"{what}, without secrets"

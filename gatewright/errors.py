@@ -163,16 +163,30 @@ def relpath(path: str | None, root: str) -> str | None:
 
 
 def snippet(root: str, file: str | None, line: int | None, context: int = 3) -> list[tuple[int, str]]:
-    """Up to `context` lines before and after `line`, as (number, text) pairs."""
+    """Up to `context` lines before and after `line`, as (number, text) pairs.
+
+    Only regular files inside the project are read, after following symlinks: tool output decides `file`, and
+    for an untrusted commit that output is the attacker's. Without this a report could name `../../.ssh/id_rsa`
+    and get its lines copied into the artifact, also from a job that ran in a container without access to it.
+    The file is read only up to the lines shown, so a huge file costs nothing."""
     if not file or not line:
         return []
-    path = Path(root) / file
+    base = Path(root).resolve()
+    out = []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        path = (base / file).resolve()
+        if not path.is_relative_to(base) or not path.is_file():
+            return []
+        lo = max(1, line - context)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for n, text in enumerate(fh, 1):
+                if n > line + context:
+                    break
+                if n >= lo:
+                    out.append((n, text.rstrip("\r\n")))
     except OSError:
         return []
-    lo, hi = max(1, line - context), min(len(lines), line + context)
-    return [(n, lines[n - 1]) for n in range(lo, hi + 1)]
+    return out
 
 
 OWN_FILES = re.compile(r"\.gatewright/(runs|cache|deployments|workspaces)/")
@@ -340,7 +354,7 @@ _LOC_PATTERNS = [
 
 
 def _first_location(text: str, root: str) -> tuple[str | None, int | None]:
-    best = (None, None)
+    best: tuple[str | None, int | None] = (None, None)
     for pat in _LOC_PATTERNS:
         for m in pat.finditer(text):
             f = relpath(m.group(1), root)
@@ -574,6 +588,6 @@ def parse_output(job: Job, stdout: str, stderr: str, exit_code: int, root: str,
                            "The tool's output format may have changed; check the tool version.",
                            raw=(stdout + "\n" + stderr)[-MAX_RAW:], tool=job.tool_name)
         return [], {}, problem
-    for e in errs:
-        finalize(e, root)
+    for err in errs:
+        finalize(err, root)
     return errs, metrics, None

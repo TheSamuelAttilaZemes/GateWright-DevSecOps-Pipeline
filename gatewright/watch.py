@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, cast
 
 from .config import load_pipeline
 from .engine import Engine, Selection
@@ -53,7 +53,7 @@ def _clear_readonly_and_retry(func, path, _exc) -> None:
 
 def remove_tree(path: Path | str, ignore_errors: bool = False) -> None:
     """shutil.rmtree that also removes git checkouts on Windows (read-only objects)."""
-    handler = {"onexc": _clear_readonly_and_retry} if sys.version_info >= (3, 12) \
+    handler: dict[str, Any] = {"onexc": _clear_readonly_and_retry} if sys.version_info >= (3, 12) \
         else {"onerror": _clear_readonly_and_retry}
     try:
         shutil.rmtree(long_path(path), **handler)
@@ -319,7 +319,7 @@ class Watcher:
     def run_approved(self, limit: int | None = None) -> list[RunResult]:
         """Run every approved item (`vcs.parallel` at a time), at most `limit` of them."""
         runs: list[RunResult] = []
-        lock, taken = threading.Lock(), []
+        lock, taken = threading.Lock(), cast(list[QueueItem], [])
 
         def drain():
             while True:
@@ -391,7 +391,7 @@ class Watcher:
 
         self._server = ThreadingHTTPServer((wh.get("host", "127.0.0.1"), int(wh.get("port", 8787))), Handler)
         threading.Thread(target=self._server.serve_forever, daemon=True, name="webhook").start()
-        return self._server.server_address[:2]
+        return cast(tuple[str, int], self._server.server_address[:2])
 
     # ------------------------------------------------------------------ main loop
     def loop(self, once: bool = False) -> None:
