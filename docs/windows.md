@@ -113,7 +113,7 @@ Severity: **High** = likely to stop you, **Medium** = wrong or confusing result,
 | [W15](#w15-antivirus-may-slow-things-down) | Antivirus may slow things down | Low (unverified) |
 | [W16](#w16-hardware-detection-limits) | Hardware detection limits | Low |
 | [W17](#w17-windows-installer-script) | Windows installer script | Fixed |
-| [W18](#w18-parts-of-the-test-suite-skip-without-git-bash) | Parts of the test suite skip without Git Bash | Low |
+| [W18](#w18-the-test-suite-needs-git-bash-and-docker) | The test suite needs Git Bash and Docker | Low |
 | [W19](#w19-signing-needs-a-recent-openssh) | Signing needs a recent OpenSSH | Medium |
 | [W20](#w20-webhook-ports-and-the-windows-firewall) | Webhook ports and the Windows firewall | Low |
 | [W21](#w21-git-hooks-run-through-git-bash) | Git hooks run through Git Bash | Low |
@@ -240,11 +240,11 @@ laptop/server profile. Load average is estimated from CPU usage, since Windows h
 
 `install.ps1` installs, upgrades and uninstalls Gatewright for your account, without administrator rights.
 
-### W18. Parts of the test suite skip without Git Bash
+### W18. The test suite needs Git Bash and Docker
 **Severity: Low**
 
-Tests that write job commands in POSIX syntax are skipped when Git Bash is missing, and Docker tests
-need a Linux image with `python` and `sh` (`GATEWRIGHT_TEST_IMAGE`). Skipped tests always state the reason.
+Many tests write job commands in POSIX syntax, and the Docker tests need a Linux image with `python` and `sh`
+(`GATEWRIGHT_TEST_IMAGE`). Without them these tests fail; none is skipped ([testing.md](testing.md#no-test-is-skipped)).
 
 ### W19. Signing needs a recent OpenSSH
 **Severity: Medium**

@@ -71,6 +71,7 @@ jobs: []                    # optional: jobs can also live here instead of .gate
 | `notify` | mapping | | Notifications (v0.6). See [notify](#notify). |
 | `jobs` | list | `[]` | Jobs defined inline (same format as job files). |
 | `include` | list of globs | `[]` | More job files, relative to this file. See [include](#include). |
+| `presets` | mapping | `{}` | Saved selections for `gatewright run --preset NAME`. See [presets](#presets). |
 
 ### limits
 
@@ -308,6 +309,26 @@ Channel settings:
 | `starttls` | email | Use STARTTLS on non-465 ports (default `true`). |
 | `homeserver`, `room` | matrix | Homeserver URL and room ID (`!abc:example.org`). |
 
+### presets
+
+A saved selection: `gatewright run --preset quick`, or `t` in the terminal UI.
+
+```yaml
+presets:
+  quick:
+    gates: [commit]
+    tests: [dead-code]
+```
+
+| Key | Type | Description |
+|---|---|---|
+| `description` | string | For you. |
+| `gates`, `categories`, `jobs` | lists of ids | Like `-g`, `-c` and `-j`. |
+| `packs`, `tests` | lists of names | Like `--pack` and `--test`: from the [test library](test-library.md). |
+
+A preset is complete: it can't be combined with `-g`, `-c`, `-j`, `--pack` or `--test`. With only `packs` and `tests`, nothing
+else runs.
+
 ## Your own pipeline files
 
 A project can have more than one pipeline: a quick one, a nightly one, one with only user acceptance tests. Put each in
@@ -390,7 +411,7 @@ jobs:
 | `name` | string | `id` | Display name. |
 | `category` | category id | the first of [`categories`](#categories) (`dev` by default) | Used to filter (`gatewright run -c sec`, TUI checkboxes). |
 | `needs` | list of job ids | `[]` | Must finish OK first (same or earlier gate). If one fails, this job is `blocked`. |
-| `parser` | name, or `{type, file}` | `generic` | How to read the result: `generic`, `ruff`, `bandit`, `junit` (alias `pytest`), `sarif`, `gitleaks`, `pip-audit`, `mypy`, `coverage`. Use `file:` when the tool writes a report file (supports `$GATEWRIGHT_OUT`). |
+| `parser` | name, or `{type, file}` | `generic` | How to read the result: `generic`, `ruff`, `bandit`, `junit` (alias `pytest`), `sarif`, `gitleaks`, `pip-audit`, `mypy`, `coverage`, `lines` (any tool that prints `file:line: message`). Use `file:` when the tool writes a report file (supports `$GATEWRIGHT_OUT`). |
 | `resources` | mapping | | What the job needs, for the scheduler: `cpu` and `mem` below. |
 | `resources.cpu` | number > 0 | `1` | CPU units the job needs (scheduler budget, and `--cpus` in containers). |
 | `resources.mem` | `256MB`, `1.5GB`, number (MB) | `256MB` | Memory the job needs (budget, and `--memory` in containers). |
@@ -398,7 +419,7 @@ jobs:
 | `retries` | 0–10 | `0` | Extra attempts, **only** for timeouts and infrastructure failures (network errors, Docker unavailable, permission problems), waiting 2s, 4s, 8s… (max 30s) between attempts. A failing test or a finding is never retried. |
 | `optional` | boolean | `false` | If the tool is not installed, the job is `skipped` instead of `error`. |
 | `fail_on` | `critical` \| `high` \| `medium` \| `low` \| `info` | `low` | Lowest severity that fails the job. Findings below it make the job `warn`. |
-| `inputs` | list of globs | all files | Files whose content goes into the cache key. Narrow this for faster caching. |
+| `inputs` | list of globs | all files | Files whose content goes into the cache key. Narrow this for faster caching. `**/` means any number of folders or none, a folder's name means everything in it. `dist`, `build`, `node_modules` and the like only count if a pattern names them. |
 | `outputs` | list of globs | `[]` | Files copied into the artifact (`out/<job>/`) after the job. A cached or reused result brings the files of the run it comes from; if they are gone or changed, the job runs again. |
 | `secrets` | list of names | `[]` | Secrets injected as environment variables (see below). |
 | `env` | mapping | `{}` | Extra environment variables. |
@@ -445,4 +466,5 @@ lines is not masked.
 | `GATEWRIGHT_SECRET_<NAME>` | Secret value (see above). |
 | `GATEWRIGHT_PREFIX`, `GATEWRIGHT_BIN_DIR` | Install locations for `install.sh`. |
 | `GATEWRIGHT_TEST_IMAGE` | Container image used by the Docker tests. |
+| `GATEWRIGHT_NO_CONTAINERS` | For Gatewright's own tests, on computers that can't run Linux containers (GitHub's Windows and macOS machines): leave out the Docker tests. |
 | `GATEWRIGHT_SECRET_VCS_TOKEN` | The git host API token (the default `vcs.token_secret`). |

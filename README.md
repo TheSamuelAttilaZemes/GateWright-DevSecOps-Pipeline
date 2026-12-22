@@ -27,8 +27,9 @@ $ gatewright run
 ```
 
 > **Status: 0.7 (beta).** Tested for real on nine Linux distributions and one Windows 11 machine, and with real GitHub,
-> Gitea, Forgejo and GitLab. On macOS the test suite passed for 0.7.1 (a GitHub-hosted
-> runner); nobody has used it there yet, and it is not part of CI.
+> Gitea, Forgejo and GitLab. The whole test suite runs on Linux and Windows, and [no test is skipped](docs/testing.md#no-test-is-skipped).
+> **macOS** is planned for version 1.0: the test suite passed there for 0.7.1, but newer versions are not tested on it.
+> `main` can be ahead of the version on PyPI: the [changelog](CHANGELOG.md) says what is released.
 > See the [known issues map](docs/known-issues.md) before relying on it.
 
 ## Contents
@@ -76,6 +77,8 @@ Details: [architecture.md](docs/architecture.md).
 
 - **Local builds:** test any folder, archive or file on your computer, no git host needed (`o` in the TUI).
 
+- **Tests to pick from:** a [library](docs/test-library.md) of ready-made tests (types, dead code, unused dependencies, licences,
+  packages, shell scripts and more). Run them once or add them to your project: `gatewright tests list`, or `t` in the TUI.
 - **Gates you choose:** commit → build → test → staging, each *enforced* (blocks later gates) or
   *advisory* (records and continues). Run all of them, one gate, one category (dev/sec/ops, or [your own](docs/configuration.md#categories)), one job, or
   [another pipeline file](docs/configuration.md#your-own-pipeline-files) (`-f nightly`).
@@ -134,7 +137,8 @@ gatewright run --dry-run         # what would run, in what order
 | `d` | dry run | `e` `l` `p` `u` | errors, log, report, queue |
 | `f` | re-run what failed | `a` / `n` | approve / reject a commit |
 | `x` | cancel | `m` | stop at failing gates, or only record |
-| `space` | gate on/off | `q` | quit |
+| `space` | gate on/off | `t` | tests from the library, presets |
+| `q` | quit | | |
 
 ### 4. Read the result
 
@@ -284,14 +288,17 @@ The comment Gatewright left on the broken pull request, read back from GitHub:
 |---|---|---|
 | `gatewright init` | Write a starter pipeline | `--template python\|node\|docker`, `--force` |
 | `gatewright validate` | Check the configuration, name every problem | `-f FILE` |
-| `gatewright doctor` | What is missing on this machine, and how to install it | |
+| `gatewright doctor` | What is missing on this machine, and how to install it | `--pack PACKS`, `--test TESTS` |
+| `gatewright tests list [PACK]` | The [test library](docs/test-library.md), and what fits this project | |
+| `gatewright tests show NAME` | The job behind a test | `--gate GATE` |
+| `gatewright tests add NAME` | Make a test (or a pack) part of the project | `--gate GATE` |
 | `gatewright hw` | Detected hardware and the resource budget | `--json` |
 
 **Run**
 
 | Command | Does | Options |
 |---|---|---|
-| `gatewright run` | Run the pipeline | `-f FILE` (another pipeline: `--file`), `-g GATES`, `-c CATEGORIES`, `-j JOBS`, `--mode enforced\|advisory`, `--coverage [GATE=]N`, `--no-cache`, `--report md,html,pdf,sarif,junit`, `-v`, `-q`, `--dry-run`, `--local PATH`, `--pipeline auto\|own\|project\|template` |
+| `gatewright run` | Run the pipeline | `-f FILE` (another pipeline: `--file`), `-g GATES`, `-c CATEGORIES`, `-j JOBS`, `--pack PACKS`, `--test TESTS`, `--preset NAME`, `--mode enforced\|advisory`, `--coverage [GATE=]N`, `--no-cache`, `--report md,html,pdf,sarif,junit`, `-v`, `-q`, `--dry-run`, `--local PATH`, `--pipeline auto\|own\|project\|template` |
 | `gatewright plan` | What would run (the same as `run --dry-run`) | like `run` |
 | `gatewright rerun-failed [RUN]` | Re-run only what failed (also: `resume`) | `-v` |
 | `gatewright tui` | Terminal UI | `-f FILE`, `--local [PATH]`, `--pipeline ...` |
@@ -339,6 +346,7 @@ The comment Gatewright left on the broken pull request, read back from GitHub:
 | **[Operating Gatewright](docs/operating.md)** | Daily use, from installing to rolling back |
 | [The project](docs/project.md) | Why it exists, timeline, design decisions, roadmap, gotchas |
 | [Getting started](docs/getting-started.md) | Install, first pipeline, everyday commands, TUI keys |
+| [The test library](docs/test-library.md) | Ready-made tests: what there is, how to run and add them, presets |
 | [Configuration](docs/configuration.md) | Every option of `pipeline.yml` and job files |
 | [Errors, reports, artifacts](docs/errors-and-reports.md) | How errors are explained, baselines, report formats, what to do with artifacts |
 | [Resources](docs/resources.md) | How Gatewright keeps your machine responsive |

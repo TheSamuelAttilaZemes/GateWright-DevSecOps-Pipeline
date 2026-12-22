@@ -26,6 +26,7 @@ Linux, macOS and Windows.
 from __future__ import annotations
 
 import functools
+import glob
 import os
 import sys
 import re
@@ -41,6 +42,7 @@ from typing import Any, Callable, cast
 
 import psutil
 
+from .artifacts import sha256_file
 from .errors import classify_infra, finalize_all, parse_output
 from .hardware import process_tree_usage
 from .models import (ERROR, FAILED, PASSED, SEVERITY_RANK, SKIPPED, WARN, Job, JobError,
@@ -156,9 +158,17 @@ def python_for_jobs(root: str | None) -> tuple[str | None, str]:
     return exe, "PATH"
 
 
+def _is_path(name: str) -> bool:
+    return "/" in name or (os.name == "nt" and "\\" in name)
+
+
 def which(name: str, root: str | None = None) -> str | None:
     """shutil.which() using the PATH that jobs will get (see `job_path`).
     For one of Gatewright's python shims: the interpreter it starts."""
+    if _is_path(name):          # a program of the project, or anywhere on this computer
+        path = os.path.join(root or ".", os.path.expanduser(name))
+        # Windows: a sh script has no ending that says it can be started, but Git Bash starts it
+        return shutil.which(path) or (os.path.normpath(path) if os.name == "nt" and os.path.isfile(path) else None)
     exe = shutil.which(name, path=job_path(root))
     return sys.executable if exe and _SHIMS and os.path.dirname(exe) == _SHIMS else exe
 
@@ -182,25 +192,66 @@ def _ttl(fn):
     return wrapper
 
 
+_PRIVATE = re.compile(r"SECRET|TOKEN|PASSW|CREDENTIAL|_KEY|APIKEY|SSH_AUTH_SOCK|_PAT$", re.I)
+
+
+def _probe_env() -> dict[str, str]:
+    """The environment for looking at a tool (its version, its modules). The tool can come from the project's venv, and the
+    project can be somebody else's pull request, so it gets nothing that looks like a secret."""
+    return {k: v for k, v in os.environ.items() if not _PRIVATE.search(k)}
+
+
+# Looks for a module without importing anything of the project: the names in sys.path come after the imports, and a parent
+# package is only located, not run.
+_FIND_MODULE = """
+import sys
+sys.path = [p for p in sys.path if p]
+from importlib.machinery import PathFinder
+from importlib.util import find_spec
+top, *rest = sys.argv[1].split(".")
+sys.path[:0] = sys.argv[2:]
+spec, name = find_spec(top), top
+for part in rest:
+    name += "." + part
+    spec = spec and spec.submodule_search_locations and PathFinder.find_spec(name, list(spec.submodule_search_locations))
+sys.exit(0 if spec else 1)
+"""
+
+
 @_ttl
-def _has_module(python: str, module: str) -> bool:
+def _has_module(python: str, module: str, *folders: str) -> bool:
+    """Can `python` run `module`, from the usual places or `folders`?"""
     try:
-        return subprocess.run(  # nosec B603 - fixed argv
-            [python, "-c", f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({module!r}) else 1)"],
-            capture_output=True, timeout=20, check=False).returncode == 0
+        return subprocess.run([python, "-c", _FIND_MODULE, module, *folders], capture_output=True,  # nosec B603 - fixed argv
+                              stdin=subprocess.DEVNULL, env=_probe_env(), timeout=20, check=False).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-@_ttl
 def tool_version(tool: str, root: str | None = None) -> str:
-    """First line of `<tool> --version` (cached). Part of the cache key and the report."""
+    """First line of `<tool> --version` (cached). Part of the cache key and the report. A program that the job names with
+    its path is not asked but hashed: it is often a script of the project, and `./deploy.sh --version` may deploy."""
+    if _is_path(tool):
+        exe, venv = which(tool, root), project_venv(root)
+        if not exe:
+            return ""
+        installed = "node_modules" in Path(exe).parts or (venv and os.path.normpath(os.path.dirname(exe)) == os.path.normpath(venv))
+        if not installed:
+            try:
+                return f"file {sha256_file(Path(exe))[:12]}"
+            except OSError:
+                return "unknown"
+    return _ask_version(tool, root)
+
+
+@_ttl
+def _ask_version(tool: str, root: str | None) -> str:
     exe = which(tool, root)
     if not exe:
         return ""
     for flag in ("--version", "version", "-V"):
         try:
-            out = subprocess.run([exe, flag], capture_output=True, text=True, timeout=10,  # nosec B603
+            out = subprocess.run([exe, flag], capture_output=True, stdin=subprocess.DEVNULL, env=_probe_env(), encoding="utf-8", errors="replace", timeout=10,  # nosec B603
                                  check=False)
         except (OSError, subprocess.SubprocessError):
             continue
@@ -208,6 +259,9 @@ def tool_version(tool: str, root: str | None = None) -> str:
         if out.returncode == 0 and text:
             return text[0][:120]
     return "unknown"
+
+
+tool_version.cache_clear = _ttl_cache.clear  # type: ignore[attr-defined]
 
 
 def _python_module(job: Job) -> tuple[str, str] | None:
@@ -230,9 +284,10 @@ def tool_available(job: Job, root: str | None = None) -> bool:
     pm = _python_module(job)
     if pm:  # `python -m X`: X must be importable by the python the job will use
         py = which(pm[0], root)
-        return bool(py) and _has_module(py, pm[1])
+        paths = [p for p in str(job.env.get("PYTHONPATH", "")).split(os.pathsep) if p]
+        return bool(py) and _has_module(py, pm[1], *(os.path.abspath(os.path.join(root or ".", p)) for p in (".", *paths)))
     name = job.tool_name
-    if not name or name in SHELL_BUILTINS or "=" in name:
+    if not name or name in SHELL_BUILTINS or "=" in name or "$" in name:      # `$DIR/tool`: only the shell knows
         return True
     _, _, shell = shell_command(job.run, job.shell)
     if shell == "cmd" and name.lower() in CMD_BUILTINS:
@@ -241,6 +296,8 @@ def tool_available(job: Job, root: str | None = None) -> bool:
         return True
     if which(name, root) is not None:
         return True
+    if root and job.run.lstrip().startswith("npx ") and os.path.exists(os.path.join(root, "node_modules", ".bin", name)):
+        return True       # installed in the project, where npx finds it
     if shell == "bash" and os.name == "nt":  # pragma: no cover - Windows only
         # Git Bash puts its own /usr/bin and /mingw64/bin (sleep, cat, grep, ...) on PATH
         # when it starts; they are not on the Windows PATH that `which` searches.
@@ -318,10 +375,16 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
+def _docker() -> str:
+    """The docker of this computer, with its full path. A bare name would be looked up in the job's PATH, where the
+    project's own `.venv` comes first, and on Windows in the system folders before the PATH."""
+    return shutil.which("docker") or "docker"
+
+
 def _terminate(proc: subprocess.Popen | None, container: str | None) -> None:
     if container and shutil.which("docker"):
         try:
-            subprocess.run(["docker", "kill", container], capture_output=True, check=False, timeout=15)  # nosec
+            subprocess.run([_docker(), "kill", container], capture_output=True, check=False, timeout=15)  # nosec
         except (OSError, subprocess.SubprocessError):
             pass   # a hung docker CLI must never crash the scheduler or the watchdog
     if proc is None or proc.poll() is not None:
@@ -329,6 +392,7 @@ def _terminate(proc: subprocess.Popen | None, container: str | None) -> None:
     _kill_tree(proc)
 
 
+NOT_INSTALLED = "optional tool"      # how the note of a job starts that was skipped because its tool is missing
 CANCEL_REASON = "run cancelled by user"   # JobHandle.kill() reason used when the user stops a run
 
 GATEWRIGHT_VARS = ("GATEWRIGHT_OUT", "GATEWRIGHT_RUN_ID", "GATEWRIGHT_JOB", "GATEWRIGHT_GATE")
@@ -408,7 +472,7 @@ def container_engine() -> str:
     for fmt, word, engine in (("{{.Host.Security.Rootless}}", "true", "podman"),
                               ("{{.SecurityOptions}}", "name=rootless", "rootless")):
         try:
-            out = subprocess.run(["docker", "info", "--format", fmt], capture_output=True, text=True,  # nosec B603 B607
+            out = subprocess.run([_docker(), "info", "--format", fmt], capture_output=True, encoding="utf-8", errors="replace",  # nosec B603 B607
                                  timeout=15, check=False)
         except (OSError, subprocess.SubprocessError):
             break
@@ -429,7 +493,7 @@ def _docker_argv(job: Job, root: str, run_id: str, out_dir: str, secret_names: l
     else:   # the watcher runs checkouts, but keeps run folders in the home project
         out = CONTAINER_OUT
         mounts += ["-v", f"{out_dir}:{CONTAINER_OUT}"]
-    argv = ["docker", "run", "--rm", "--name", name,
+    argv = [_docker(), "run", "--rm", "--name", name,
             "--cpus", str(job.cpu), "--memory", str(job.mem),
             *mounts, "-w", CONTAINER_ROOT, "-e", f"GATEWRIGHT_OUT={out}",
             "-e", f"GATEWRIGHT_RUN_ID={run_id}", "-e", f"GATEWRIGHT_JOB={job.id}", "-e", f"GATEWRIGHT_GATE={job.gate}"]
@@ -482,9 +546,12 @@ def _read_stream(stream, sink: list[str], log_fh, lock: threading.Lock, on_log: 
             if kept >= MAX_CAPTURE:
                 sink.append(f"\n[gatewright: output beyond {MAX_CAPTURE // 2**20} MB not kept in memory; see the log]\n")
         masked = mask(plain(line.rstrip("\n")))    # in this order: an escape inside a secret must not hide it
-        with lock:
-            log_fh.write(f"{prefix}{masked}\n")
-            log_fh.flush()
+        try:
+            with lock:
+                log_fh.write(f"{prefix}{masked}\n")
+                log_fh.flush()
+        except ValueError:      # the job is over and its log closed, but something it left behind still prints
+            continue
         if on_log:
             on_log(job_id, masked)
     stream.close()
@@ -498,6 +565,11 @@ def job_environ(job: Job, trusted: bool) -> dict[str, str]:
     return {k: v for k, v in os.environ.items()
             if not k.upper().startswith("GATEWRIGHT_SECRET_") and k.upper() not in hidden
             and k.upper() != "GATEWRIGHT_PIPELINE"}     # a job that starts Gatewright itself must not inherit the choice
+
+
+def any_exists(root: str, patterns: list[str]) -> bool:
+    """Does a file in the project match one of the patterns (`when_exists:`)?"""
+    return any(glob.glob(p, root_dir=root, recursive=True) for p in patterns)     # root_dir: `[` in the folder's name is no pattern
 
 
 def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
@@ -525,8 +597,7 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
         return result
 
     if job.when_exists:
-        import glob as _glob
-        if not any(_glob.glob(os.path.join(root, pat), recursive=True) for pat in job.when_exists):
+        if not any_exists(root, job.when_exists):
             Path(log_file).write_text(f"skipped: none of {job.when_exists} exist\n", encoding="utf-8")
             return done(SKIPPED, note=f"skipped: no {', '.join(job.when_exists)} in the project")
 
@@ -534,7 +605,7 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
         if job.optional:
             Path(log_file).write_text(f"skipped: `{job.tool_name}` is not installed (job is optional)\n",
                                       encoding="utf-8")
-            return done(SKIPPED, note=f"optional tool `{job.tool_name}` not installed")
+            return done(SKIPPED, note=f"{NOT_INSTALLED} `{job.tool_name}` not installed")
         # a container job needs docker here; its own command is looked up inside the image
         needed = Job(job.id, job.gate, "docker", tool="docker") if job.image else job
         err = cast(JobError, classify_infra(needed, 127, "", False))   # exit 127 is always "not installed"
@@ -575,7 +646,7 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
     infra_from_pattern = False     # True: infra was only guessed from words in the output
     timed_out = False
 
-    with open(log_file, "w", encoding="utf-8") as log_fh:
+    with open(log_file, "w", encoding="utf-8", errors="replace") as log_fh:
         lock = threading.Lock()
         log_fh.write(f"$ {secrets.mask(run_text)}\n")
         for attempt in range(1, attempts + 1):
@@ -634,16 +705,20 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
                 t.start()
             timed_out = False
             deadline = time.monotonic() + job.timeout
-            while proc.poll() is None:
-                rss, cpu = process_tree_usage(proc.pid)
-                handle.rss = rss
-                result.peak_mem = max(result.peak_mem, rss)
-                result.peak_cpu = max(result.peak_cpu, cpu)
-                if time.monotonic() > deadline:
-                    timed_out = True
-                    _terminate(proc, handle.container)
-                    break
-                time.sleep(0.2)
+            try:
+                while proc.poll() is None:
+                    rss, cpu = process_tree_usage(proc.pid)
+                    handle.rss = rss
+                    result.peak_mem = max(result.peak_mem, rss)
+                    result.peak_cpu = max(result.peak_cpu, cpu)
+                    if time.monotonic() > deadline:
+                        timed_out = True
+                        _terminate(proc, handle.container)
+                        break
+                    time.sleep(0.2)
+            except KeyboardInterrupt:       # a deployment runs in the main thread: don't leave its script running
+                _terminate(proc, handle.container)
+                raise
             proc.wait()
             for t in threads:
                 t.join(timeout=5)
@@ -657,6 +732,8 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
                 break
         log_fh.write(f"--- exit code {exit_code} ---\n")
 
+    # however the job ended: its files go into the artifact (and a report file is read below)
+    mask_output_files(out_dir, secrets)
     result.exit_code = exit_code
     if handle.kill_reason == CANCEL_REASON:
         return done(SKIPPED, note="cancelled")   # not a code or machine problem: the user stopped the run
@@ -669,7 +746,6 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
     # "Permission denied" is a test failure, not a pipeline problem).
 
     # read report file, if configured
-    mask_output_files(out_dir, secrets)   # before parsing and before the artifact is checksummed
     report_text = None
     rfile = job.parser.get("file")
     if rfile:
@@ -702,8 +778,7 @@ def execute(job: Job, *, root: str, run_id: str, out_dir: str, log_file: str,
         errors, _ = PARSERS["generic"](job, stdout_m, stderr_m, cast(int, exit_code), root, None)
 
     for err in errors:
-        err.raw = secrets.mask(plain(err.raw))
-        err.human = secrets.mask(plain(err.human))
+        err.raw, err.human, err.hint = (secrets.mask(plain(t)) for t in (err.raw, err.human, err.hint))
     if suppress:
         for err in finalize_all(errors, root):
             suppress(err)

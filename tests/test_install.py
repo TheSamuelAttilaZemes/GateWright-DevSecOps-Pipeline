@@ -7,18 +7,21 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from gatewright import platform_info
-
-# install.sh is the Linux/macOS installer; Windows uses pip directly.
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="install.sh is for Linux/macOS")
+from gatewright.runner import _windows_bash
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "install.sh"
-SH = shutil.which("sh")
+# install.sh is for Linux and macOS, but its decisions (a dry run) are the same under Git Bash
+SHELL_DIR = str(Path(_windows_bash()).parents[1] / "usr" / "bin") if os.name == "nt" else None
+if SHELL_DIR and not Path(SHELL_DIR).is_dir():                    # bash itself is in usr/bin
+    SHELL_DIR = str(Path(_windows_bash()).parent)
+SH = shutil.which("sh", path=SHELL_DIR)
 FIXTURES = Path(__file__).parent / "fixtures" / "os-release"
 
 # fixture -> (family, package manager, a command that must appear, a package that must appear)
@@ -85,16 +88,20 @@ def test_no_pdf_and_no_system(tmp_path):
     assert "Skipping system packages" in out
 
 
+def wrap(script: Path, program: str) -> None:
+    script.write_text(f'#!{Path(SH).as_posix() if os.name != "nt" else "/usr/bin/sh"}\nexec "{Path(program).as_posix()}" "$@"\n', newline="\n")
+    script.chmod(0o755)
+
+
 def test_unknown_distro_without_package_manager(tmp_path):
     # PATH with only the basic tools the script needs: no apt/dnf/pacman to guess from
     bindir = tmp_path / "minibin"
     bindir.mkdir()
     for tool in ("sed", "head", "tr", "uname", "id", "dirname", "grep", "date", "env", "mkdir", "ln", "rm", "cat"):
-        src = shutil.which(tool)
-        if src:
-            os.symlink(src, bindir / tool)
-    py = shutil.which("python3")
-    os.symlink(py, bindir / "python3")
+        src = shutil.which(tool, path=SHELL_DIR)
+        assert src, tool
+        wrap(bindir / tool, src)
+    wrap(bindir / "python3", sys.executable)
     out = dry_run("unknown", tmp_path, env={"PATH": str(bindir)})
     assert "Family:    unknown" in out
     assert "Unknown distribution - skipping system packages" in out
@@ -141,12 +148,12 @@ def test_doctor_hint_for_kali_uses_apt(monkeypatch):
     assert platform_info.install_hint("docker", fed) == "sudo dnf install -y moby-engine"
 
 
-@pytest.mark.parametrize("shell", ["sh", "dash", "bash", "busybox ash"])
+@pytest.mark.parametrize("shell", ["sh", "dash", "bash"] + (["busybox ash"] if sys.platform.startswith("linux") else []))
 def test_installer_runs_under_common_shells(shell, tmp_path):
-    exe = shell.split()[0]
-    if not shutil.which(exe):
-        pytest.skip(f"{exe} not installed")
-    out = subprocess.run([*shell.split(), str(INSTALL), "--dry-run", "--yes", "--os-release",
+    exe, *applet = shell.split()
+    path = shutil.which(exe, path=SHELL_DIR)
+    assert path, f"{exe} is not installed"
+    out = subprocess.run([path, *applet, str(INSTALL), "--dry-run", "--yes", "--os-release",
                           str(FIXTURES / "kali"), "--prefix", str(tmp_path / "p"), "--bin-dir", str(tmp_path / "b")],
                          capture_output=True, text=True, env={**os.environ, "NO_COLOR": "1"}, timeout=60)
     assert out.returncode == 0, out.stderr
@@ -154,7 +161,7 @@ def test_installer_runs_under_common_shells(shell, tmp_path):
 
 
 def test_shellcheck_clean():
-    if not shutil.which("shellcheck"):
-        pytest.skip("shellcheck not installed")
-    out = subprocess.run(["shellcheck", "-s", "sh", str(INSTALL)], capture_output=True, text=True)
+    path = shutil.which("shellcheck") or shutil.which("shellcheck", path=str(Path(sys.executable).parent))
+    assert path, "shellcheck is not installed: pip install -e .[packs]"
+    out = subprocess.run([path, "-s", "sh", str(INSTALL)], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout

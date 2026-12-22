@@ -303,7 +303,7 @@ def _prepare(path: Path, kind: str, mode: str, project: Pipeline | None, store: 
     (store / GATEWRIGHT_DIR / "jobs").mkdir(parents=True)
     if mode == "template":
         name = templates.detect_template(root)
-        templates.write(store, name, path.name)
+        templates.write(store, name, path.name, root)
         what = f"the {name} template"
     else:
         if mode == "own":

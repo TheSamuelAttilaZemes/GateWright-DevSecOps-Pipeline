@@ -7,11 +7,10 @@ access token with the `api` scope (statuses and comments need write access)."""
 from __future__ import annotations
 
 import base64
-import hmac
 import json
 import urllib.parse
 
-from .base import ERROR, FAILURE, PENDING, RUNNING, SUCCESS, VCSError, VCSEvent, VCSProvider, cached_get, watched_branches
+from .base import ERROR, FAILURE, PENDING, RUNNING, SUCCESS, VCSError, VCSEvent, VCSProvider, cached_get, same_text, watched_branches
 
 _STATE = {PENDING: "pending", RUNNING: "running", SUCCESS: "success", FAILURE: "failed", ERROR: "failed"}
 
@@ -77,7 +76,7 @@ class GitLabProvider(VCSProvider):
 
     def parse_webhook(self, headers, body, secret):
         h = {k.lower(): v for k, v in headers.items()}
-        if not secret or not hmac.compare_digest(h.get("x-gitlab-token", ""), secret):
+        if not secret or not same_text(h.get("x-gitlab-token", ""), secret):
             raise VCSError("Webhook token is missing or wrong (X-Gitlab-Token). Check the webhook secret token.")
         kind = h.get("x-gitlab-event", "")
         data = json.loads(body or b"{}")
@@ -91,8 +90,11 @@ class GitLabProvider(VCSProvider):
             a = data.get("object_attributes") or {}
             if a.get("action") not in ("open", "update", "reopen"):
                 return []
+            # `user` is who did this, e.g. edited the title. Only the author decides if a merge request is trusted.
+            user = data.get("user") or {}
+            author = user.get("username", "") if user.get("id") is not None and user.get("id") == a.get("author_id") else ""
             return [VCSEvent("pull_request", (a.get("last_commit") or {}).get("id", ""), a.get("source_branch", ""),
-                             author=(data.get("user") or {}).get("username", ""), pr=int(a["iid"]),
+                             author=author, pr=int(a["iid"]),
                              from_fork=a.get("source_project_id") != a.get("target_project_id"),
                              title=a.get("title", ""), url=a.get("url", ""))]
         return []

@@ -6,6 +6,88 @@ config or behaviour).
 
 ## [Unreleased]
 
+## [0.7.5] - not released yet
+
+The third step of the 0.7 plan: tests to pick from, and the first pack of them.
+
+### Added
+- **A test library** ([docs/test-library.md](docs/test-library.md)): `gatewright tests list` shows what fits your project,
+  `tests show` the job behind a test, `tests add` makes it a job of the project. `gatewright run --test NAME` or `--pack NAME`
+  runs tests without adding them; such a run never counts for `requires` or `promote`.
+- **The Dev pack**, 16 tests: types (mypy, tsc), complexity, dead code, spelling, unused dependencies (Python, Node), licences,
+  integration tests, unreliable tests, package checks, reproducible builds, documentation, shell scripts, YAML and GitHub workflows.
+- **Presets:** save a selection under `presets:` in `pipeline.yml` and run it with `gatewright run --preset NAME`.
+- **`t` in the terminal UI** opens the library: tick tests, run them with the chosen gates, add them, or choose a preset.
+- `gatewright doctor --pack/--test` checks the tools of tests before you add them.
+- The parser `lines`, for every tool that prints `file:line: message`.
+- `requirements.txt` and `requirements-dev.txt`: exact versions with checksums, checked for vulnerabilities by the new job
+  `deps-pins` ([docs/testing.md](docs/testing.md#dependencies)).
+- `gatewright init` creates a `requirements.txt` for a Python project that lists its dependencies nowhere.
+- A run warns about every check that was skipped because its tool isn't installed.
+
+### Fixed
+- The Python template's `deps-audit` was skipped in projects that list their dependencies in `pyproject.toml`. It now reads
+  them there. (Existing projects: change the job to `run: pip-audit . -f json` and `when_exists: [pyproject.toml]`.)
+- The secret scan reported "secrets" in installed packages (a virtual environment in the project, `node_modules`) as critical.
+- The Python template failed on `assert` in test files outside the `tests` folder (`test_app.py`, `conftest.py`). Asserts in
+  test files are no longer findings; everything else bandit finds there still is.
+- `gatewright ... | head` ended in a traceback and exit code 120 once `head` had enough, and stopped a run halfway. The command
+  now finishes and returns its real exit code.
+
+A bug hunt through the whole source found the following. Every one has a test that failed before (`tests/test_bug_hunt.py`).
+
+**Security**
+- **A tool from a pull request could read your secrets.** To show a tool's version, Gatewright started it with its own full
+  environment. An approved but untrusted commit could bring its own `.venv/bin/ruff`. Such a look now gets nothing that looks like a secret,
+  and looking for a Python module no longer imports the project's code.
+- **Secrets stayed readable in files of stopped jobs.** After a timeout, a cancelled run or a missing command, the files in
+  `$GATEWRIGHT_OUT` went into the artifact without masking.
+- **GitLab webhooks:** whoever edited a merge request counted as its author. With `auto-trusted`, an edit by a trusted person ran
+  somebody else's code at once, with secrets.
+- **A project could replace `docker`:** container jobs looked for it in the project's own `.venv` first (Linux, macOS), so a commit could leave the
+  container. On Windows, a `docker.exe` in the system folder was started instead of the one in the `PATH`.
+- A job's own `checksums.sha256` or `signature.json` was not covered by the artifact's checksums.
+- Characters that no file can hold in a tool's report ended the run before it was recorded.
+
+**Results that were not true**
+- **A changed file wasn't noticed, and the job stayed `cached`:** `inputs: ["src/**/*.py"]`, the example in the manual, didn't match
+  `src/app.py`. Neither did a folder (`src`), `./src/*.py`, or anything in `dist/` and `build/`.
+- A job that passed because of an accepted finding stayed `cached` after the acceptance expired or was removed.
+- The templates cached the dependency audit, so vulnerabilities published later were not found. In the Node template `npm ci` was
+  cached although the other jobs need the `node_modules` it writes. (Existing projects: add `cache: false` to these jobs.)
+- A gate that passed with uncommitted changes counted for the commit without them, in `requires` and after `rerun-failed`.
+  `promote` now says so when a run had uncommitted changes.
+- In a folder with `[` or `]` in its name, every job with `when_exists:` was skipped.
+- An empty `-g`, `-c`, `-j`, `--pack` or `--test` (`-j "$JOBS"` with an unset variable) ran everything. It is an error now. In the TUI, no ticked
+  category meant all of them.
+- `baseline.yml`: an entry with an unreadable date was accepted forever. It accepts nothing now, with a warning.
+- SARIF: findings that the tool itself reports as accepted (`# nosemgrep`) or passed failed the job; the severity of the rule was ignored.
+
+**Running and deploying**
+- **A job's own script ran more than once:** for `run: ./deploy.sh staging`, Gatewright first started `./deploy.sh --version`. Programs
+  given with a path are no longer started to ask for their version.
+- `./check.sh` and `python -m mypackage` were "not installed" with `gatewright -C` and in the watcher.
+- `gatewright rollback` after a failed verify went one version too far back, or refused. A second rollback went forward again.
+  `gatewright deployments` shows what is really live.
+- Ctrl+C during `promote` left the deploy script running and the deployment "running" forever.
+- The pre-push hook refused every push for a project in a subfolder of the repository.
+- The watcher: a commit that ran when the watcher was killed runs again (once); a pull request that is opened again and a branch that goes
+  back to an older commit are queued again; a web page or an incomplete answer from the host no longer ends it; "no watcher
+  running" was shown during long runs.
+
+**Smaller ones**
+- Square brackets in messages, paths and reasons disappeared or ended in a traceback; the TUI's gate list didn't show the mode.
+- `secrets.env` from Notepad lost its first secret, and one from Windows PowerShell (UTF-16) crashed.
+- `baseline create` can renew an expired entry, and no longer ends in a traceback when `baseline.yml` is damaged.
+- `keygen --add` glued the key to a last line without a line break; an identity with spaces made signatures nobody could verify.
+- Names and messages from git were garbled on Windows (`Šárka` in release notes); file names in SARIF are URLs.
+- A program left in the background that printed after its job ended caused a traceback.
+
+### Changed
+- **No test of Gatewright may be skipped any more:** a skip is a failure that names what is missing. Tests that were skipped on Windows (the
+  installer, Docker, links, fake programs) run there now ([docs/testing.md](docs/testing.md#no-test-is-skipped)).
+- Results in the cache of older versions are not used, so the first run after the update takes longer.
+
 ## [0.7.4] - 2026-12-22
 
 The second step of the 0.7 plan: your own pipeline files, and a bug hunt through the engine, the cache and deployments.

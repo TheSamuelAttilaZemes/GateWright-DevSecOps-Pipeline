@@ -15,13 +15,12 @@ from gatewright.engine import Engine, PlannedGate, Selection, git_info
 from gatewright.models import Job, fmt_bytes
 from gatewright.secrets import SecretStore
 
-from .conftest import BASIC_PIPELINE, posix_only
+from .conftest import BASIC_PIPELINE
 
 from .conftest import PY  # noqa: E402
 
 
 # ---------------------------------------------------------------- runner: Python environments
-@posix_only
 def test_shims_and_tools_dir_when_running_in_a_venv(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "base_prefix", "/somewhere/else")
     monkeypatch.setattr(runner, "_SHIMS", None)

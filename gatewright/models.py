@@ -65,7 +65,8 @@ def parse_mem(value: Any) -> int:
 
 _CONTROL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"        # OSC: window title, clipboard, links
                       r"|\x1b\[[0-?]*[ -/]*[@-~]"                  # CSI: colours, cursor, clear screen
-                      r"|\x1b[ -~]?|[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # other escapes and control characters
+                      r"|\x1b[ -~]?|[\x00-\x08\x0b-\x1f\x7f-\x9f"     # other escapes, control characters
+                      r"\ud800-\udfff\ufffe\uffff]")                          # half characters: no file can hold them
 
 
 def plain(text: str) -> str:
@@ -219,6 +220,8 @@ class Pipeline:
     categories: list[Category] = field(default_factory=lambda: list(DEFAULT_CATEGORIES))
     file: str = ""                                     # chosen with -f (pipeline_files.label); "": pipeline.yml
     warnings: list[str] = field(default_factory=list)  # about the file itself; every run repeats them
+    presets: dict = field(default_factory=dict)        # saved selections: `gatewright run --preset NAME`
+    extra: list[Job] = field(default_factory=list)     # library tests of the current run that aren't in `jobs` (packs.py)
 
     def gate(self, gid: str) -> Gate | None:
         return next((g for g in self.gates if g.id == gid), None)
@@ -227,7 +230,7 @@ class Pipeline:
         return [j for j in self.jobs if j.gate == gid]
 
     def job(self, jid: str) -> Job | None:
-        return next((j for j in self.jobs if j.id == jid), None)
+        return next((j for j in [*self.jobs, *self.extra] if j.id == jid), None)
 
     def category(self, cid: str) -> Category | None:
         return next((c for c in self.categories if c.id == cid), None)

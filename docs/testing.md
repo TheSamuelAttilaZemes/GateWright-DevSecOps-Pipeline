@@ -1,13 +1,43 @@
 # Testing Gatewright
 
 ```bash
-pip install -e ".[dev,tools,pdf]"
-pytest                      # everything that can run on this machine
+pip install -e ".[dev,tools,packs,pdf]"
+pytest                      # everything
 pytest -k install           # just the installer tests
 pytest tests/test_tui.py    # the terminal UI, driven headlessly
 ```
 
-Every skipped test prints why it was skipped.
+## No test is skipped
+
+A skipped test proves nothing, so here **a skip is a failure** (`pytest_runtest_makereport` in `tests/conftest.py`). The message says
+what is missing:
+
+| Needed | For |
+|---|---|
+| `pip install -e ".[dev,tools,packs]"` | the test library, ShellCheck, the JSON-Schema comparison |
+| `git`, `ssh-keygen` (OpenSSH 8.2+) | git, signing |
+| Docker with `python:3.12-alpine`, running | [container jobs](#docker-tests) |
+| Linux: `busybox` | the installer in a second shell |
+| Windows: Git for Windows | job commands and the installer in Git Bash |
+
+Some things exist on one system only. Their tests are not collected elsewhere, and CI runs them where they exist:
+
+| Only on | What |
+|---|---|
+| Windows | tests of the Windows API, marked `windows_api` |
+| Linux | the installer in `busybox sh` |
+| computers that can run Linux containers | `test_docker.py`. GitHub's Windows and macOS machines can't, so CI sets `GATEWRIGHT_NO_CONTAINERS=1` there. Never set it on your own computer. |
+
+So nothing is missed as long as both systems run. Before a merge to `main`, run the container tests on Windows by hand, because no CI does it:
+
+```bash
+pytest -v tests/test_docker.py         # Windows with Docker Desktop, and Linux
+pytest -v -m windows_api               # Windows only
+pytest -v -k busybox                   # Linux only
+```
+
+For 0.7.5 (2026-12-22): 10 container tests passed on Windows 11 and on Ubuntu, 11 tests on Windows only, 1 on Linux only; the
+other 1088 tests are the same on both systems.
 
 Faster, on several processes (pytest-xdist; use about half of your CPUs, some tests measure time):
 
@@ -42,6 +72,31 @@ depends on the machine is tested with fakes too (a fake `docker` program, a fake
 both values of `NO_COLOR`, both uid 0 and a normal uid). If you add code like that, test both sides.
 Check it like this: `GATEWRIGHT_TEST_IMAGE=none:0 python -m coverage run -m pytest` as a normal user
 in a venv must still report 100%.
+
+## Dependencies
+
+`pyproject.toml` says which packages Gatewright needs. Two files pin exact versions with their checksums, for every OS and
+Python 3.11+:
+
+| File | What | Install |
+|---|---|---|
+| `requirements.txt` | what Gatewright needs to run | `pip install -r requirements.txt` |
+| `requirements-dev.txt` | that, plus the tools for tests and checks | `pip install -r requirements-dev.txt` |
+
+They make a setup repeatable, and the job `deps-pins` checks them for known vulnerabilities. After a change of the
+dependencies in `pyproject.toml`, or to update the versions (add `--upgrade`), make them again with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv pip compile pyproject.toml --universal --python-version 3.11 --generate-hashes -o requirements.txt
+uv pip compile pyproject.toml --extra dev --extra tools --extra packs -c requirements.txt --universal --python-version 3.11 --generate-hashes -o requirements-dev.txt
+```
+
+`tests/test_requirements.py` fails if they don't fit `pyproject.toml`.
+
+## The tools of the test library
+
+`pip install -e ".[packs]"` installs them. Without a tool, its contract test in `test_packs.py` fails. Four tests need the internet or npm packages and are tried by hand
+before a release: `types-tsc`, `node-unused`, `package-check`, `build-twice`.
 
 ## Type checking
 
@@ -79,9 +134,14 @@ A new pragma needs a reason in the code and a row here, and a reviewer should as
 
 | File | What it covers |
 |---|---|
+| `test_packs.py` | The test library: every test catches a project that is wrong on purpose and passes a right one; `--test`, `--pack`, presets, `tests add`; library tests prove nothing for `requires` |
+| `test_tui_tests.py` | The `t` window by keyboard in an 80x24 terminal |
 | `test_yaml_loader.py` | Hostile YAML (bombs, loops, double keys), line numbers, ids that break files; random text and random pipelines (hypothesis): never a traceback |
 | `test_pipeline_files.py` | `-f`, `$GATEWRIGHT_PIPELINE`, named pipelines, `include:` and what it refuses, files outside the project, rerun, local builds, TUI |
+| `test_bug_hunt.py` | The bug hunt of 0.7.5 through the whole source: every test failed before its fix |
 | `test_gate_proof.py` | What a run proves: partial gates, other commits, cached files in the artifact, separate cache for untrusted commits, automatic rollback |
+| `test_closed_pipe.py` | `gatewright ... \| head`: the command finishes with its real exit code; asserts in test files |
+| `test_requirements.py` | The pinned requirements fit `pyproject.toml`; the audit of new projects; secret scans without installed packages |
 | `test_config.py` | Config loading, every validation message, templates, built-in validator vs. jsonschema (random configs) |
 | `test_engine.py` | Real runs end to end: gates, enforced/advisory, dependencies, timeouts, missing tools, retries, secrets masking, cache, rerun-failed, baseline + policy, history/diff, gate `requires` (with git), selection, dry run, scheduler limits, memory watchdog, cancel, manifest |
 | `test_parsers.py` | Every parser with sample output, infra classification, fingerprints, SARIF/JUnit/Markdown/HTML exports |
@@ -128,7 +188,7 @@ pytest tests/test_docker.py
 GATEWRIGHT_TEST_IMAGE=my-registry/python:3.12 pytest tests/test_docker.py   # or your own image
 ```
 
-They're skipped automatically when Docker or the image isn't available.
+They fail when Docker or the image isn't available ([no test is skipped](#no-test-is-skipped)).
 
 ## Testing the installer on a real distribution
 
@@ -159,7 +219,8 @@ GitHub, delete the folder and run the same commands from any CI, or from Gatewri
 
 - Build a throwaway project with the `project` fixture (`tests/conftest.py`): it takes `pipeline.yml`
   text, job YAML (`{PY}` becomes the current Python) and extra files.
-- Job commands in POSIX syntax need `@needs_posix_shell`. Linux/macOS-only behaviour needs `@posix_only`.
+- Job commands in POSIX syntax need `@needs_posix_shell`. Tests of the Windows API are marked
+  `windows_api`. `program()` in `conftest.py` makes a real program for a test on every system, `link_to()` a link.
 - Prefer real runs over mocks. Gatewright is mostly about processes, files and tools behaving for real.
 - For a new parser, use **captured real output** of the tool.
 - Every bug fix gets a regression test, with `Regression:` in its docstring or comment saying what broke.

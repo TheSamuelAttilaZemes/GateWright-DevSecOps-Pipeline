@@ -117,7 +117,7 @@ Before deploying, Gatewright checks **all** of the following and lists every rea
 ### Verify and automatic rollback
 
 After `deploy` succeeds, `verify` runs (if set). If it fails and `auto_rollback` is on, Gatewright
-redeploys the artifact that was live before, and verifies that too. The failed deployment is
+redeploys the last good artifact, and verifies that too. The failed deployment is
 recorded as `rolled_back` with the reason. If the old artifact was changed, is gone or can't be deployed either, nothing
 is rolled back: the deployment is `verify_failed` and says so. Without `auto_rollback` it is `verify_failed`, and the new
 (broken) version stays live for you to decide.
@@ -125,12 +125,13 @@ is rolled back: the deployment is `verify_failed` and says so. Without `auto_rol
 ### Roll back by hand
 
 ```bash
-gatewright rollback production              # to the artifact live before the current one
+gatewright rollback production              # to the last good artifact before the current one
 gatewright rollback production --to <run>   # to a specific run
 ```
 
 Rollbacks still check the artifact's checksums (and signature, if required), but not `requires`/`after`.
-That artifact was already approved when it first went out.
+That artifact was already approved when it first went out. After a failed deploy or verify, a rollback goes to the last version that
+worked. Another rollback right after that goes one version further back.
 
 ### History
 
@@ -145,7 +146,7 @@ Each deployment has a folder `.gatewright/deployments/<id>-<env>/` with `deploy.
 | Status | Meaning |
 |---|---|
 | `succeeded` | deployed (and verified); this is now live |
-| `failed` | `deploy` failed; whatever was live before is still live |
+| `failed` | `deploy` failed or was interrupted. It may have changed something: check, or roll back |
 | `verify_failed` | deployed, but `verify` failed and there was no automatic rollback |
 | `rolled_back` | deployed, `verify` failed, and the previous artifact was redeployed |
 

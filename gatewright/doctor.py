@@ -38,6 +38,8 @@ INSTALL_HINTS = {
     "npm": "https://nodejs.org/",
     "node": "https://nodejs.org/",
     "eslint": "npm install --save-dev eslint",
+    "tsc": "npm install --save-dev typescript",
+    "knip": "npm install --save-dev knip",
     "syft": "https://github.com/anchore/syft#installation",
 }
 

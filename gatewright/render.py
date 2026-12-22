@@ -98,6 +98,6 @@ def summary_table(run: RunResult) -> Table:
             first = False
         if not g.jobs:
             t.add_row(Text.assemble(status_text(g.status, False), f" {g.gate}"), g.mode, "", "", status_text(g.status),
-                      "", "", "", g.note)
+                      "", "", "", Text(g.note))
         t.add_section()
     return t

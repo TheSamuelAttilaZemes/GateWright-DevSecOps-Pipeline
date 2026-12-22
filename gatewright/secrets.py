@@ -71,7 +71,13 @@ class SecretStore:
                 self.warnings.append(
                     f"{self.file} is readable by other users. Fix with: chmod 600 {self.file}")
         values = {}
-        for line in self.file.read_text(encoding="utf-8").splitlines():
+        raw = self.file.read_bytes()
+        try:            # Notepad writes a byte order mark, and `>` in Windows PowerShell UTF-16
+            text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+        except UnicodeDecodeError:
+            self.warnings.append(f"{self.file} is not UTF-8 text, so none of its secrets are used. Save it as UTF-8.")
+            return {}
+        for line in text.splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue

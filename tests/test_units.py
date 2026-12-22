@@ -118,10 +118,8 @@ suppressions:
     text = "\n".join(b.warnings)
     assert "must be a mapping" in text and "`reason` is required" in text
     assert "needs `fingerprint` or `rule`" in text and text.count("bad date") == 2
-    assert [s.rule for s in b.items] == ["B2", "B3", "B4"]
-    assert b.items[2].expires == date(2030, 1, 31) and b.items[1].expires is None
-    for s in b.items:
-        s.expired()                                   # regression: int expiry raised TypeError here
+    # Regression: an int as date raised TypeError; later such entries were accepted for good
+    assert [(s.rule, s.expires) for s in b.items] == [("B4", date(2030, 1, 31))]
 
 
 @pytest.mark.parametrize("text, warns", [("- a\n- b\n", True), ("suppressions: oops\n", True),

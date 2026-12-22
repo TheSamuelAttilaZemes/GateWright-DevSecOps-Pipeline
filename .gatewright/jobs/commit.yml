@@ -54,6 +54,17 @@ jobs:
     inputs: ["**/*.py"]
     resources: {cpu: 1, mem: 512MB}
 
+  - id: deps-pins
+    name: Vulnerabilities in the pinned dependencies (requirements*.txt)
+    gate: commit
+    category: sec
+    run: pip-audit -r requirements.txt -r requirements-dev.txt --disable-pip -f json
+    parser: pip-audit
+    tool: pip-audit
+    optional: true
+    cache: false             # new vulnerabilities appear without a change here
+    retries: 2
+
   - id: deps-audit
     name: Dependency vulnerabilities (pip-audit)
     gate: commit
@@ -65,4 +76,4 @@ jobs:
     tool: pip-audit
     optional: true
     retries: 2               # network errors are retried
-    inputs: ["requirements*.txt", "pyproject.toml"]
+    cache: false             # new vulnerabilities are published every day

@@ -83,6 +83,11 @@ PY_POLICY = """\
     value: 0
     description: High severity security findings block the commit gate."""
 
+REQUIREMENTS = """\
+# The packages this project needs, one per line, e.g.  requests==2.32.3
+# Gatewright's job deps-audit checks them for known vulnerabilities. Install them with: pip install -r requirements.txt
+"""
+
 PY_JOBS = {
     "commit.yml": """\
 jobs:
@@ -132,13 +137,13 @@ jobs:
     name: Dependency vulnerabilities (pip-audit)
     gate: commit
     category: sec
-    run: pip-audit -r requirements.txt -f json
+    run: pip-audit {deps} -f json
     parser: pip-audit
     tool: pip-audit
     optional: true
-    when_exists: [requirements.txt]   # nothing to audit without it
+    when_exists: [{deps_file}]   # nothing to audit without it
     retries: 2               # network errors are retried
-    inputs: ["requirements*.txt", "pyproject.toml"]
+    cache: false             # new vulnerabilities are published every day
 """,
     "build.yml": """\
 jobs:
@@ -207,6 +212,7 @@ jobs:
     run: npm ci --no-audit --no-fund
     tool: npm
     retries: 2
+    cache: false             # the other jobs need the node_modules it writes
   - id: lint
     gate: commit
     category: dev
@@ -220,6 +226,7 @@ jobs:
     run: npm audit --audit-level=high
     tool: npm
     retries: 1
+    cache: false             # new vulnerabilities are published every day
   - id: secrets-scan
     gate: commit
     category: sec
@@ -237,6 +244,7 @@ jobs:
     run: npm run build --if-present
     tool: npm
     outputs: ["dist/**"]
+    cache: false             # later jobs may need the files it writes
 """,
     "test.yml": """\
 jobs:
@@ -325,8 +333,40 @@ def detect_template(root: Path) -> str:
     return "python"
 
 
-def write(root: Path, template: str, name: str) -> list[str]:
-    """Write a template's pipeline.yml and job files below `root`. Returns the files written."""
+def _pyproject(root: Path) -> dict | None:
+    """pyproject.toml of a project. None: there is none; {}: it can't be read."""
+    import tomllib
+    f = root / "pyproject.toml"
+    try:
+        return tomllib.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
+    except (OSError, ValueError):
+        return {}
+
+
+def _lists_dependencies(pyproject: dict | None) -> bool:
+    """Does [project] list the dependencies itself (not `dynamic`, i.e. somewhere else)?"""
+    project = (pyproject or {}).get("project")
+    return isinstance(project, dict) and "dependencies" not in project.get("dynamic", [])
+
+
+def add_requirements(root: Path) -> bool:
+    """Create an empty requirements.txt for a Python project that lists its dependencies nowhere, so that there is a
+    place for them and the audit has something to read. True if it was created."""
+    pyproject = _pyproject(root)
+    elsewhere = pyproject is not None and (not pyproject or "project" in pyproject or "poetry" in pyproject.get("tool", {}))
+    if elsewhere or any((root / f).exists() for f in ("setup.py", "setup.cfg", "Pipfile", "environment.yml")) or \
+            any(root.glob("requirements*")):
+        return False
+    (root / "requirements.txt").write_text(REQUIREMENTS, encoding="utf-8")
+    return True
+
+
+def write(root: Path, template: str, name: str, code: Path | None = None) -> list[str]:
+    """Write a template's pipeline.yml and job files below `root`. `code`: where the project's files are, if not there
+    (local builds). Returns the files written."""
+    # pip-audit reads requirements.txt, or the dependencies in pyproject.toml
+    code = code or root
+    in_pyproject = not (code / "requirements.txt").exists() and _lists_dependencies(_pyproject(code))
     gates, policy, jobs = TEMPLATES[template]
     fdir = root / ".gatewright"
     (fdir / "jobs").mkdir(parents=True, exist_ok=True)
@@ -339,7 +379,8 @@ def write(root: Path, template: str, name: str) -> list[str]:
     tag = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "project"
     for fname, content in jobs.items():
         jp = fdir / "jobs" / fname
-        jp.write_text(content.replace("{name}", tag), encoding="utf-8")
+        jp.write_text(content.replace("{name}", tag).replace("{deps}", "." if in_pyproject else "-r requirements.txt")
+                      .replace("{deps_file}", "pyproject.toml" if in_pyproject else "requirements.txt"), encoding="utf-8")
         written.append(str(jp.relative_to(root)))
     return written
 
@@ -354,7 +395,8 @@ def init(root: Path, template: str | None = None, force: bool = False) -> tuple[
     fdir = root / ".gatewright"
     if (fdir / "pipeline.yml").exists() and not force:
         raise FileExistsError(f"{fdir / 'pipeline.yml'} already exists (use --force to overwrite)")
-    written = write(root, template, root.resolve().name)
+    created = template == "python" and add_requirements(root)
+    written = write(root, template, root.resolve().name) + (["requirements.txt"] if created else [])
     gi = root / ".gitignore"
     existing = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     add = [g for g in GITIGNORE if g not in existing]

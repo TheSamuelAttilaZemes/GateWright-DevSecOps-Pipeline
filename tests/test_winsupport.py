@@ -21,7 +21,7 @@ from gatewright.secrets import SecretStore
 
 from .conftest import BASIC_PIPELINE, PY, needs_posix_shell
 
-windows_only = pytest.mark.skipif(os.name != "nt", reason="real Windows only")
+windows_only = pytest.mark.windows_api
 INSTALL = Path(__file__).resolve().parents[1] / "install.ps1"
 
 

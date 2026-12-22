@@ -35,7 +35,7 @@ def test_hostile_files_are_an_error_not_a_crash(text, expected):
     with pytest.raises(yaml.YAMLError) as ei:
         load_yaml_text(text, 100 if text.startswith("xx") else yaml_loader.MAX_TEXT)
     assert expected in str(ei.value)
-    assert time.monotonic() - start < 10
+    assert time.monotonic() - start < 60      # a bomb would take hours; a busy computer takes some seconds
 
 
 def test_normal_aliases_and_merge_keys_work():

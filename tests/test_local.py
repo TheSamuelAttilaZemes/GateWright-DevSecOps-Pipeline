@@ -27,7 +27,7 @@ from gatewright.locks import file_lock
 from gatewright.models import Job, plain
 from gatewright.tui import GatewrightApp
 
-from .conftest import BASIC_PIPELINE, PY, make_project, posix_only
+from .conftest import BASIC_PIPELINE, PY, make_project
 
 OWN = "jobs:\n  - {id: hello, gate: commit, run: 'echo hello from the subject', cache: false}\n"
 
@@ -125,11 +125,14 @@ def test_resolve_odd_files(subject, monkeypatch):
         local.resolve(str(subject))
 
 
-@posix_only
 def test_resolve_device_and_fifo(tmp_path):
-    os.mkfifo(tmp_path / "pipe")
-    for p in ("/dev/null", str(tmp_path / "pipe")):
-        with pytest.raises(LocalError, match="neither"):
+    if os.name == "nt":
+        special = [r"\\.\NUL"]
+    else:
+        os.mkfifo(tmp_path / "pipe")
+        special = ["/dev/null", str(tmp_path / "pipe")]
+    for p in special:
+        with pytest.raises(LocalError, match="can't be opened" if os.name == "nt" else "neither"):
             local.resolve(p)
 
 

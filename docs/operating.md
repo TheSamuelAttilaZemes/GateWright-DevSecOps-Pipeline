@@ -97,6 +97,7 @@ gatewright tui
 | `e` `l` `p` `u` | Errors, Log, Report, Queue tab |
 | `a` / `n` | Queue tab: approve / reject |
 | `o` | open a build on this computer |
+| `t` | pick tests from the [library](test-library.md), or a preset |
 | `q` | quit (cancels a running run) |
 
 Or on the **command line**:
@@ -106,6 +107,7 @@ gatewright run                      # all gates
 gatewright run -g commit            # one gate
 gatewright run -c sec               # only security jobs
 gatewright run -j unit-tests        # one job and what it needs
+gatewright run --test dead-code     # a test from the library, see test-library.md
 gatewright run --mode advisory      # don't stop at the first failing gate
 gatewright rerun-failed             # after a fix: only what failed
 ```

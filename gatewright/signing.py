@@ -77,7 +77,7 @@ def ssh_keygen() -> str:
 
 def openssh_version() -> tuple[int, int] | None:
     try:
-        out = subprocess.run(["ssh", "-V"], capture_output=True, text=True, timeout=10, check=False)  # nosec B603 B607
+        out = subprocess.run(["ssh", "-V"], capture_output=True, encoding="utf-8", errors="replace", timeout=10, check=False)  # nosec B603 B607
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r"OpenSSH[_for Windows]*_(\d+)\.(\d+)", out.stderr + out.stdout)
@@ -98,6 +98,9 @@ def keygen(path: Path, identity: str, passphrase: bool = False) -> str:
     """Create an Ed25519 key pair. Without a passphrase unattended runs can sign; with one
     (ssh-keygen asks for it) they need the key in ssh-agent.
     Returns the allowed_signers line for the public key."""
+    if not re.fullmatch(r"[^\s,*?!\"#][^\s,*?\"]*", identity):
+        raise SigningError(f"The identity {identity!r} can't be used: allowed_signers knows it as one word without spaces, "
+                           "quotes, `,`, `*`, `?` or `!`. Use your e-mail address, for example.")
     if path.exists():
         raise SigningError(f"{path} already exists; not overwriting a key.")
     path.parent.mkdir(parents=True, exist_ok=True)

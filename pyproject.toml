@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gatewright-pipeline"
-version = "0.7.4"
+version = "0.7.5"
 description = "Gatewright Pipeline: a self-hosted, hardware-aware DevSecOps pipeline with gates, human-readable errors, reports and a terminal UI"
 readme = "docs/pypi.md"
 requires-python = ">=3.11"
@@ -43,6 +43,7 @@ Repository = "https://github.com/TheSamuelAttilaZemes/GateWright-DevSecOps-Pipel
 pdf = ["weasyprint>=60"]
 dev = ["pytest>=7", "pytest-xdist>=3", "hypothesis>=6.100", "coverage>=7.4", "ruff", "bandit", "jsonschema", "mypy>=1.10", "types-PyYAML", "types-psutil"]
 tools = ["ruff", "bandit", "pytest", "coverage", "pip-audit"]   # scanners used by the starter pipelines
+packs = ["mypy>=1.10", "ruff", "pytest", "vulture", "codespell", "deptry", "pip-licenses", "build", "twine", "mkdocs", "yamllint", "shellcheck-py", "actionlint-py"]   # the test library
 
 [project.scripts]
 gatewright = "gatewright.cli:main"
@@ -51,7 +52,7 @@ gatewright = "gatewright.cli:main"
 include = ["gatewright*"]
 
 [tool.setuptools.package-data]
-gatewright = ["templates/*", "tui.tcss"]
+gatewright = ["packs/*.yml"]
 
 # Type checking (docs/testing.md): `python -m mypy` must report nothing. Linux is the reference platform, as for coverage.
 [tool.mypy]
@@ -68,6 +69,7 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["windows_api: tests a Windows API, so it only exists on Windows"]
 
 # Gatewright's own tests must cover 100% of its lines AND branches (see docs/testing.md).
 # `# pragma: no cover` is allowed only for code that cannot run on the test OS; each one

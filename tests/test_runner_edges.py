@@ -238,7 +238,7 @@ def test_secrets_are_masked_in_copied_outputs(project, monkeypatch):
     from gatewright.config import load_pipeline
     from gatewright.engine import Engine, Selection
     from .conftest import BASIC_PIPELINE
-    monkeypatch.setenv("GATEWRIGHT_SECRET_API_TOKEN", "tok-9876543210")
+    monkeypatch.setenv("GATEWRIGHT_SECRET_API_TOKEN", "tok-9876543210")  # gitleaks:allow (made up)
     root = project(BASIC_PIPELINE, f"""\
 jobs:
   - id: build

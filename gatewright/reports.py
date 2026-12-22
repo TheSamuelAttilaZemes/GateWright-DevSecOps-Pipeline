@@ -24,6 +24,8 @@ import re
 import xml.etree.ElementTree as ET  # nosec B405 - only used to build XML
 from pathlib import Path
 
+from urllib.parse import quote
+
 from jinja2 import Environment
 
 from . import __version__
@@ -417,7 +419,7 @@ def export_sarif(run: RunResult) -> dict:
                    "message": {"text": e.human}, "partialFingerprints": {"gatewright/v1": e.fingerprint},
                    "properties": {"severity": e.severity, "job": e.job_id, "category": e.category}}
             if e.file:
-                loc: dict[str, Any] = {"physicalLocation": {"artifactLocation": {"uri": e.file.replace(os.sep, "/")}}}
+                loc: dict[str, Any] = {"physicalLocation": {"artifactLocation": {"uri": quote(e.file.replace(os.sep, "/"), safe="/:@!$&'()*+,;=~")}}}
                 if e.line:
                     loc["physicalLocation"]["region"] = {"startLine": e.line}
                 res["locations"] = [loc]

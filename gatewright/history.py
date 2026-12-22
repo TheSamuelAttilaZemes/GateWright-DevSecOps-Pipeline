@@ -97,14 +97,15 @@ class History:
                             (prefix + "%", file, file, run_id, int(run_id == "previous"))).fetchone()
         return RunResult.from_dict(json.loads(row["data"])) if row else None
 
-    def gate_passed(self, gate: str, commit: str, file: str = "") -> str | None:
-        """Most recent run id where `gate` of this pipeline file passed for `commit`."""
+    def gate_passed(self, gate: str, commit: str, file: str = "", dirty: bool = False) -> str | None:
+        """Most recent run id where `gate` of this pipeline file passed for `commit`. `dirty`: also with changes that
+        were not committed; they prove nothing about the commit itself."""
         with closing(self._conn()) as c:
             row = c.execute(
                 "SELECT g.run_id FROM gate_results g JOIN runs r ON r.id=g.run_id "
                 "LEFT JOIN run_files f ON f.run_id=r.id "
-                "WHERE g.gate=? AND g.commit_sha=? AND g.status IN ('passed','warn') AND COALESCE(f.file,'')=? "
-                "ORDER BY r.rowid DESC LIMIT 1", (gate, commit, file)).fetchone()
+                "WHERE g.gate=? AND g.commit_sha=? AND g.status IN ('passed','warn') AND COALESCE(f.file,'')=? AND (? OR r.dirty=0) "
+                "ORDER BY r.rowid DESC LIMIT 1", (gate, commit, file, dirty)).fetchone()
         return row["run_id"] if row else None
 
 

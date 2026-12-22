@@ -44,6 +44,7 @@ from .runner import JobHandle, execute
 from .secrets import SecretStore
 
 SUCCEEDED, DEPLOY_FAILED, VERIFY_FAILED, ROLLED_BACK = "succeeded", "failed", "verify_failed", "rolled_back"
+RUNNING = "running"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deployments (
@@ -133,14 +134,30 @@ class Deployer:
                     for r in rows]
 
     def current(self, env: str) -> Deployment | None:
-        """What is live in `env` now: the latest successful deploy or rollback."""
+        """The latest good deployment of `env`: the last deploy or rollback that succeeded."""
         return next((d for d in self.deployments(env, 500) if d.status == SUCCEEDED), None)
+
+    def live(self, env: str) -> Deployment | None:
+        """What is live in `env` now. A deployment stays there when its verify fails, unless it was rolled back."""
+        return next((d for d in self.deployments(env, 500) if d.status in (SUCCEEDED, VERIFY_FAILED)), None)
+
+    def _before(self, env: str) -> Deployment | None:
+        """What a rollback of `env` goes back to: the last good deployment of another run. After a rollback it goes
+        further back, not forward again to what was just rolled back."""
+        rows = self.deployments(env, 500)
+        last = next((d for d in rows if d.status in (SUCCEEDED, VERIFY_FAILED) or (d.status == DEPLOY_FAILED and d.kind == "deploy")), None)
+        if last is None:
+            return None
+        start = last.id
+        if last.kind == "rollback":
+            start = next((d.id for d in rows if d.id < last.id and d.kind == "deploy" and d.run_id == last.run_id), last.id)
+        return next((d for d in rows if d.id < start and d.status == SUCCEEDED and d.run_id != last.run_id), None)
 
     def _record(self, env: str, run: RunResult, kind: str, by: str, previous: str, log_dir: Path) -> int:
         with closing(self._conn()) as c, c:
             cur = c.execute("INSERT INTO deployments (env, run_id, commit_sha, kind, status, started, by, "
                             "previous_run_id, log_dir) VALUES (?,?,?,?,?,?,?,?,?)",
-                            (env, run.run_id, run.commit, kind, "running", _now(), by, previous, str(log_dir)))
+                            (env, run.run_id, run.commit, kind, RUNNING, _now(), by, previous, str(log_dir)))
             return cast(int, cur.lastrowid)
 
     def _finish(self, dep_id: int, status: str, note: str = "") -> None:
@@ -201,6 +218,10 @@ class Deployer:
         name = _file_name(self.env(env_name).name)
         try:
             with file_lock(Path(self.root) / ".gatewright" / "deployments" / f"{name}.lock"):
+                # the lock is ours, so whatever is still "running" here was killed
+                for d in self.deployments(env_name, 500):
+                    if d.status == RUNNING:
+                        self._finish(d.id, DEPLOY_FAILED, "interrupted: Gatewright was stopped during this deployment")
                 return action()
         except Locked:
             raise DeployError(f"Another deployment to `{env_name}` is in progress. Wait for it to finish "
@@ -215,16 +236,17 @@ class Deployer:
         issues = self.problems(run, env)
         if issues:
             raise DeployError(f"Run {run.run_id} cannot go to `{env.name}`:\n  - " + "\n  - ".join(issues))
+        if run.dirty:
+            self.log(f"! run {run.run_id} was made with uncommitted changes: commit {run.commit[:8]} alone is not what was tested")
         self._approve(env, f"Deploy run {run.run_id} (commit {run.commit[:8] or 'n/a'}) to {env.name}?", yes)
         return self._deploy(run, env, "deploy", by or _user())
 
     def rollback(self, env_name: str, to_run: str | None = None, yes: bool = False, by: str = "") -> Deployment:
-        """Redeploy an earlier artifact: `to_run`, or the one live before the current one."""
+        """Redeploy an earlier artifact: `to_run`, or the last good one before what is there now."""
         return self._locked(env_name, lambda: self._rollback(env_name, to_run, yes, by))
 
     def _rollback(self, env_name: str, to_run: str | None, yes: bool, by: str) -> Deployment:
         env = self.env(env_name)
-        cur = self.current(env.name)
         if to_run:
             target = self.load_run(to_run)
             # a rollback skips the promotion checks, so it may only go back to something that was live here
@@ -234,9 +256,7 @@ class Deployer:
                                   f"can't be a rollback target. Use `gatewright promote {target.run_id} "
                                   f"--to {env.name}` (that runs the checks).")
         else:
-            # the newest successful deployment of a DIFFERENT artifact than what's live now
-            prev = next((d for d in self.deployments(env.name, 500)
-                         if d.status == SUCCEEDED and (cur is None or d.run_id != cur.run_id)), None)
+            prev = self._before(env.name)
             if prev is None:
                 raise DeployError(f"Nothing to roll back to: `{env.name}` has no earlier successful deployment.")
             target = self.load_run(prev.run_id)
@@ -259,7 +279,15 @@ class Deployer:
         with closing(self._conn()) as c, c:
             c.execute("UPDATE deployments SET log_dir=? WHERE id=?", (str(log_dir), dep_id))
         self.log(f"▶ {kind} #{dep_id}: run {run.run_id} → {env.name}")
+        try:
+            return self._steps(run, env, kind, by, cur, dep_id, log_dir)
+        except KeyboardInterrupt:
+            self._finish(dep_id, DEPLOY_FAILED, "interrupted by the user")
+            raise
 
+    def _steps(self, run: RunResult, env: Environment, kind: str, by: str, cur: Deployment | None, dep_id: int,
+               log_dir: Path) -> Deployment:
+        """Deploy, verify, and roll back if that is wanted; the result is in the deployment history."""
         if env.release_notes and run.commit:
             self._write_release_notes(run, env, cur, log_dir)
 

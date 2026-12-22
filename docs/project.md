@@ -52,6 +52,7 @@ Dates are from the [changelog](../CHANGELOG.md). Planning and the versions befor
 | 0.7.2 | Python 3.14 and 3.15; prepared for PyPI without tokens (Trusted Publishing); source-available license |
 | 0.7.3 | Your own categories (`categories:`); Python 3.11+; type checking; CI runs Gatewright on itself; snippets only from inside the project; git host text can't act on the terminal |
 | 0.7.4 | First version on PyPI; your own pipeline files (`-f`, `.gatewright/pipelines/`, `include:`); safe YAML loading with line numbers; bug hunt: gates that proved less than they said, artifacts without their cached files, automatic rollback |
+| 0.7.5 | A library of ready-made tests to run once or to add, a picker in the TUI, saved presets; the first pack is Dev; pinned requirements |
 
 ## Design decisions
 
@@ -95,6 +96,10 @@ Dates are from the [changelog](../CHANGELOG.md). Planning and the versions befor
 - Pipeline files are data: no tags, limited size and aliases, no double keys. `include:` can't leave the project or the
   file's own folder, also through links.
 - An automatic rollback checks the artifact like a rollback by hand.
+- Looking at a tool (its version, its Python modules) gives it no secrets, runs no code of the project, and never starts a
+  script that a job names with its path.
+- Results with uncommitted changes say nothing about the commit. A cached result is only good for the same accepted findings.
+- Files of stopped jobs are masked like all others. Only the author decides if a pull request is trusted, not who edited it.
 - Gate names in hooks and refs in release notes are validated; webhooks need a valid signature and length.
 
 ## Roadmap
@@ -107,7 +112,7 @@ rules in [CONTRIBUTING.md](../CONTRIBUTING.md): 100% coverage, a regression test
 |---|---|---|
 | 0.7.3 | **Your own categories** instead of the fixed dev/sec/ops; Python 3.11+; type checking; Gatewright runs its own pipeline in CI; injection-safety review of Gatewright itself | Done |
 | 0.7.4 | **Your own pipeline files:** `-f FILE`, named pipelines in `.gatewright/pipelines/`, `include:` to reuse job files, safe loading with clear errors | Done |
-| 0.7.5 | **A test library you pick from:** test packs shipped with Gatewright, `gatewright tests list/show/add`, a picker in the TUI, saved presets; the first pack is **Dev** (types, code health, dependencies, licences, integration and contract tests, build checks, repo hygiene) | Planned |
+| 0.7.5 | **A test library you pick from:** test packs shipped with Gatewright, `gatewright tests list/show/add`, a picker in the TUI, saved presets; the first pack is **Dev** (types, code health, dependencies, licences, integration tests, build checks, repo hygiene) | Done |
 | 0.7.6 | **Ops pack:** container checks, start-up and health in a throwaway container, configuration, infrastructure as code, database migrations, deploy dry-run and rollback, observability | Planned |
 | 0.7.7 | **Injection pack**, then the rest of the OWASP Top 10:2025, every finding tagged with its OWASP id | Planned |
 | 0.7.8 | **UAT and resilience packs:** acceptance and browser tests, load and chaos tests against allowlisted targets only | Planned |
@@ -119,7 +124,8 @@ After the 0.7 line:
 |---|---|
 | 0.8 | Scheduled runs, multi-project support, remote agents over SSH |
 | 0.9 | Plugin system, trend dashboard, inline pull request annotations (Checks API) |
-| Open | macOS for real, editing coverage minimums and baselines in the TUI |
+| 1.0 | macOS, developed and tested for real |
+| Open | Editing coverage minimums and baselines in the TUI |
 
 Run cleanup, deployment locking and ssh-agent signing were planned for these versions and are done in 0.7.0.
 

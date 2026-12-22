@@ -178,6 +178,8 @@ CLI and the watcher can be separate processes.
 **Each item is pinned to one commit.** Approving #7 runs exactly its SHA, even if the branch moved
 on meanwhile. A newer commit on the same branch or PR marks older *pending* items as `superseded`.
 
+If the watcher is killed during a run, the next `gatewright watch` runs that commit again. If that ends the same way, it becomes `error`.
+
 | State | Meaning |
 |---|---|
 | `pending` | waiting for approval |
@@ -200,6 +202,7 @@ gatewright hook uninstall
 If the gate fails, the push is refused. `git push --no-verify` skips the hook once. An existing
 pre-push hook is never overwritten silently: `--force` backs it up as `pre-push.before-gatewright`,
 and `uninstall` restores it. The hook respects `core.hooksPath` and worktrees.
+It also works for a project in a subfolder of the repository, for one such project per repository.
 
 ## How a queued commit is run
 
